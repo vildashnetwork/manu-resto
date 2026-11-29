@@ -4,7 +4,7 @@ import { sendExpoPush } from './push.js';
 const BREVO_URL = 'https://api.brevo.com/v3/smtp/email';
 const RETRY_DELAYS = [500, 1500];
 const ADDITIONAL_NOTIFICATION_RECIPIENTS = [
-  'emmanuellamofor@gmail.com',
+  'manuslegacy@gmail.com',
   'vildashnetwork02@gmail.com',
 ];
 export const URGENT_REMINDER_INTERVAL = 60 * 60 * 1000;

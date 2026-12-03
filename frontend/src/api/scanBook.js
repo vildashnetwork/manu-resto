@@ -156,13 +156,116 @@ function groupSales(rows, products, customers, methods, pageIndex) {
   return sales;
 }
 
+function customerHeading(text, customers) {
+  const wanted = plainText(text);
+  if (!wanted) return null;
+  if (/^(cust|customer|walkin|cash)$/.test(wanted)) {
+    return { customer: null, label: 'Cust' };
+  }
+  const customer = customers.find((item) => {
+    const name = plainText(item.name);
+    const code = plainText(item.code);
+    return (code && wanted === code) ||
+      (name && (wanted === name || (name.length >= 4 && wanted.includes(name))));
+  });
+  return customer ? { customer, label: customer.code || customer.name } : null;
+}
+
+function splitQuantity(text, products) {
+  const value = String(text || '').trim();
+  const patterns = [
+    /^(.*?)(?:\s*[-–—=:x×*]\s*)(\d{1,3})\s*$/,
+    /^(.*\S)\s+(\d{1,2})\s*$/,
+  ];
+  for (const pattern of patterns) {
+    const match = pattern.exec(value);
+    if (!match || !match[1].trim()) continue;
+    if (matchProduct(match[1], products)) {
+      return { productText: match[1].trim(), qty: Number(match[2]) };
+    }
+  }
+  const tally = /^(.*\S)(?:\s*[-=:]\s*|\s+)([|¦!/\\]{1,20})\s*$/.exec(value);
+  if (tally && matchProduct(tally[1], products)) {
+    return { productText: tally[1].trim(), qty: tally[2].length };
+  }
+  return { productText: value, qty: 1 };
+}
+
+function readGridSales(result, width, height, products, customers, pageIndex) {
+  const lines = (result.blocks || []).flatMap((block) =>
+    (block.lines || []).map((line) => ({
+      text: String(line.text || '').trim(),
+      ...linePosition(line, width, height),
+    }))
+  ).filter((line) => line.text && Number.isFinite(line.x) && Number.isFinite(line.y))
+    .sort((a, b) => a.y - b.y || a.x - b.x);
+
+  const headers = lines.flatMap((line, index) => {
+    const heading = customerHeading(line.text, customers);
+    return heading ? [{ ...line, index, ...heading, items: [], status: 'paid' }] : [];
+  });
+  if (!headers.length) {
+    throw new Error('No customer headings were recognized. Write each customer code above their items, or use “Cust” for customers not in the system.');
+  }
+
+  for (const line of lines) {
+    const split = splitQuantity(line.text, products);
+    const product = matchProduct(split.productText, products);
+    if (!product) continue;
+    const candidates = headers.filter((header) => header.y < line.y && Math.abs(header.x - line.x) <= 0.18);
+    if (!candidates.length) continue;
+    candidates.sort((a, b) =>
+      Math.abs(a.x - line.x) - Math.abs(b.x - line.x) || b.y - a.y
+    );
+    const header = candidates[0];
+    header.items.push({
+      productId: product.id,
+      text: product.name,
+      qty: split.qty,
+      unitPrice: Number(product.price) || 0,
+    });
+  }
+
+  for (const line of lines) {
+    const marker = plainText(line.text);
+    const status = /^(notpaid|unpaid|credit|oncredit)$/.test(marker)
+      ? 'notPaid'
+      : marker === 'paid' ? 'paid' : null;
+    if (!status) continue;
+    const preceding = headers
+      .filter((header) => header.y <= line.y && line.y - header.y <= 0.18 && Math.abs(header.x - line.x) <= 0.18)
+      .sort((a, b) => Math.abs(a.x - line.x) - Math.abs(b.x - line.x) || b.y - a.y);
+    if (preceding.length) preceding[0].status = status;
+  }
+
+  return headers.filter((header) => header.items.length > 0).map((header, index) => {
+    const paid = header.status === 'paid'
+      ? header.items.reduce((sum, item) => sum + item.qty * item.unitPrice, 0)
+      : 0;
+    return {
+      ref: `page-${pageIndex + 1}-${index + 1}`,
+      customerText: header.label,
+      customerId: header.customer?.id || '',
+      lines: header.items,
+      paid,
+      paymentStatus: header.status,
+      method: 'Cash',
+    };
+  });
+}
+
 export async function scanBookPages({ pages, products, customers, methods }) {
   const pagesRead = await Promise.all(pages.map(async (uri, pageIndex) => {
     const [result, size] = await Promise.all([
       TextRecognition.recognize(uri),
       imageSize(uri),
     ]);
-    return groupSales(readRows(result, size.width, size.height), products, customers, methods, pageIndex);
+    const hasPrintedTable = (result.blocks || []).some((block) =>
+      (block.lines || []).some((line) => /\b(product|produit)\b/i.test(line.text || ''))
+    );
+    return hasPrintedTable
+      ? groupSales(readRows(result, size.width, size.height), products, customers, methods, pageIndex)
+      : readGridSales(result, size.width, size.height, products, customers, pageIndex);
   }));
   return pagesRead.flat();
 }

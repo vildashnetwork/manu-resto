@@ -129,6 +129,21 @@ export async function addStockMovement({ productId, type, qty, note }) {
   return post('/stock/movements', { productId, type, qty, note: note || null });
 }
 
+export async function getStockMovements(limit = 40) {
+  return collection(await get(`/stock/movements?limit=${encodeURIComponent(limit)}`), 'movements');
+}
+
+export async function createStockExchange({ idempotencyKey, outgoingProductId, outgoingQty, incomingProductId, incomingQty, customerName }) {
+  return entity(await post('/stock/exchanges', {
+    idempotencyKey,
+    outgoingProductId,
+    outgoingQty,
+    incomingProductId,
+    incomingQty,
+    customerName: customerName || null,
+  }), 'activity');
+}
+
 export async function getCustomers() {
   return collection(await get('/customers'), 'customers').map(normalizeCustomer);
 }
@@ -204,6 +219,13 @@ export async function getStatement(customerId) {
   );
 }
 
+export async function getCustomerTransaction(customerId, entryId) {
+  return entity(
+    await get(`/customers/${encodeURIComponent(customerId)}/transactions/${encodeURIComponent(entryId)}`),
+    'transaction'
+  );
+}
+
 export async function recordRepayment({ idempotencyKey, customerId, amount, method, reference, createdAt }) {
   if (!(amount > 0)) throw new Error('Enter an amount greater than 0');
   return post('/payments/repayments', {
@@ -214,6 +236,17 @@ export async function recordRepayment({ idempotencyKey, customerId, amount, meth
     reference: reference || null,
     ...(typeof createdAt === 'number' ? { createdAt } : {}),
   });
+}
+
+export async function recordGoodsSettlement({ idempotencyKey, customerId, cashAmount, goodsItems }) {
+  if (!idempotencyKey) throw new Error('Payment key is required');
+  if (!customerId) throw new Error('Select a customer');
+  return entity(await post('/payments/goods-settlements', {
+    idempotencyKey,
+    customerId,
+    cashAmount,
+    goodsItems,
+  }), 'activity');
 }
 
 export async function createSale({ idempotencyKey, items, customerId, customerName, payments, allowOverLimit = false, createdAt }) {
@@ -294,4 +327,57 @@ export async function deleteExpense(expenseId) {
 export async function getReport(from, to) {
   const params = new URLSearchParams({ from: String(from), to: String(to) });
   return entity(await get(`/reports?${params.toString()}`), 'report');
+}
+
+export async function getNotifications(limit = 100) {
+  const payload = await get(`/notifications?limit=${encodeURIComponent(limit)}`);
+  return {
+    notifications: collection(payload, 'notifications'),
+    unreadCount: Number(payload?.unreadCount) || 0,
+  };
+}
+
+export async function getUnreadNotificationCount() {
+  const payload = await get('/notifications/unread-count');
+  return Number(payload?.unreadCount) || 0;
+}
+
+export async function markNotificationRead(notificationId) {
+  if (!notificationId) throw new Error('Notification ID is required');
+  return entity(await request(`/notifications/${encodeURIComponent(notificationId)}/read`, { method: 'PATCH' }), 'notification');
+}
+
+export async function markAllNotificationsRead() {
+  return entity(await post('/notifications/read-all', {}), 'notification update');
+}
+
+export async function getAIThreads() {
+  return collection(await get('/ai/threads'), 'threads');
+}
+
+export async function createAIThread() {
+  return entity(await post('/ai/threads', {}), 'thread');
+}
+
+export async function getAIThread(threadId) {
+  if (!threadId) throw new Error('Chat ID is required');
+  const payload = await get(`/ai/threads/${encodeURIComponent(threadId)}`);
+  return {
+    thread: entity(payload, 'thread'),
+    messages: collection(payload, 'messages'),
+  };
+}
+
+export async function sendAIMessage(threadId, { content, replyTo }) {
+  if (!threadId) throw new Error('Chat ID is required');
+  if (!content?.trim()) throw new Error('Write a message before sending it.');
+  return entity(await post(`/ai/threads/${encodeURIComponent(threadId)}/messages`, {
+    content: content.trim(),
+    ...(replyTo ? { replyTo } : {}),
+  }), 'message response');
+}
+
+export async function deleteAIThread(threadId) {
+  if (!threadId) throw new Error('Chat ID is required');
+  return request(`/ai/threads/${encodeURIComponent(threadId)}`, { method: 'DELETE' });
 }

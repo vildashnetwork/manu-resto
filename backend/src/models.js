@@ -64,6 +64,7 @@ const saleSchema = new Schema({
 const paymentSchema = new Schema({
   kind: { type: String, enum: ['sale', 'repayment'], required: true },
   saleId: { type: Schema.Types.ObjectId, ref: 'Sale', default: null },
+  settlementId: { type: String, default: null, index: true },
   customerId: { type: Schema.Types.ObjectId, ref: 'Customer', default: null },
   method: { type: String, required: true },
   amount: { type: Number, required: true, min: 1 },
@@ -88,6 +89,54 @@ const ledgerSchema = new Schema({
   ref_type: { type: String, default: null },
   ref_id: { type: String, default: null },
   note: { type: String, default: null },
+  created_at: { type: Number, default: Date.now, index: true },
+}, options);
+
+const activityItemSchema = new Schema({
+  productId: { type: Schema.Types.ObjectId, ref: 'Product', required: true },
+  product_name: { type: String, required: true },
+  unit_price: { type: Number, required: true },
+  qty: { type: Number, required: true },
+  line_total: { type: Number, required: true },
+}, { ...options, _id: false });
+
+const customerActivitySchema = new Schema({
+  type: { type: String, enum: ['goods_settlement', 'stock_exchange'], required: true },
+  customerId: { type: Schema.Types.ObjectId, ref: 'Customer', default: null },
+  customer_name: { type: String, default: null },
+  cashAmount: { type: Number, default: 0 },
+  goodsValue: { type: Number, default: 0 },
+  amountApplied: { type: Number, default: 0 },
+  incomingItems: { type: [activityItemSchema], default: [] },
+  outgoingItems: { type: [activityItemSchema], default: [] },
+  idempotencyKey: { type: String, required: true, unique: true },
+  created_at: { type: Number, default: Date.now, index: true },
+}, options);
+
+const notificationSchema = new Schema({
+  type: { type: String, required: true },
+  subject: { type: String, required: true },
+  message: { type: String, required: true },
+  recipient: { type: String, required: true },
+  status: { type: String, enum: ['sending', 'sent', 'failed'], default: 'sending', index: true },
+  error: { type: String, default: null },
+  readAt: { type: Number, default: null },
+  created_at: { type: Number, default: Date.now, index: true },
+}, options);
+
+const aiThreadSchema = new Schema({
+  title: { type: String, default: 'New chat', trim: true },
+  preview: { type: String, default: '' },
+  created_at: { type: Number, default: Date.now },
+  updated_at: { type: Number, default: Date.now, index: true },
+}, options);
+
+const aiMessageSchema = new Schema({
+  threadId: { type: Schema.Types.ObjectId, ref: 'AIThread', required: true, index: true },
+  role: { type: String, enum: ['user', 'assistant'], required: true },
+  content: { type: String, required: true },
+  replyTo: { type: Schema.Types.ObjectId, ref: 'AIMessage', default: null },
+  sources: { type: [String], default: [] },
   created_at: { type: Number, default: Date.now, index: true },
 }, options);
 
@@ -130,5 +179,9 @@ export const Sale = mongoose.models.Sale || mongoose.model('Sale', saleSchema);
 export const Payment = mongoose.models.Payment || mongoose.model('Payment', paymentSchema);
 export const SaleAdjustment = mongoose.models.SaleAdjustment || mongoose.model('SaleAdjustment', saleAdjustmentSchema);
 export const Ledger = mongoose.models.Ledger || mongoose.model('Ledger', ledgerSchema);
+export const CustomerActivity = mongoose.models.CustomerActivity || mongoose.model('CustomerActivity', customerActivitySchema);
+export const Notification = mongoose.models.Notification || mongoose.model('Notification', notificationSchema);
+export const AIThread = mongoose.models.AIThread || mongoose.model('AIThread', aiThreadSchema);
+export const AIMessage = mongoose.models.AIMessage || mongoose.model('AIMessage', aiMessageSchema);
 export const Expense = mongoose.models.Expense || mongoose.model('Expense', expenseSchema);
 export const Setting = mongoose.models.Setting || mongoose.model('Setting', settingSchema);

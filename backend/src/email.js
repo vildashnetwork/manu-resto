@@ -1,4 +1,4 @@
-import { Setting } from './models.js';
+import { Notification, Setting } from './models.js';
 import { sendExpoPush } from './push.js';
 
 const BREVO_URL = 'https://api.brevo.com/v3/smtp/email';
@@ -112,49 +112,72 @@ async function sendEmail({ recipient, subject, message, type }) {
   }
   if (!recipient) throw new Error('No notification recipient is configured in Settings.');
 
-  for (let attempt = 0; ; attempt += 1) {
-    let response;
+  let notification = null;
+  try {
+    notification = await Notification.create({ type, subject, message, recipient, status: 'sending' });
+  } catch (error) {
+    console.error('Could not create the email notification history record:', error.message || error);
+  }
+  const updateHistory = async (updates) => {
+    if (!notification) return;
     try {
-      response = await fetch(BREVO_URL, {
-        method: 'POST',
-        headers: {
-          accept: 'application/json',
-          'api-key': apiKey,
-          'content-type': 'application/json',
-        },
-        body: JSON.stringify({
-          sender: { name: "Manu's Resto Manager", email: senderEmail },
-          to: [{ email: recipient }],
-          subject,
-          textContent: message,
-          htmlContent: renderNotificationEmail({ subject, message, type }),
-        }),
-        signal: AbortSignal.timeout(15_000),
-      });
+      await Notification.updateOne({ _id: notification._id }, { $set: updates });
     } catch (error) {
-      if (attempt < RETRY_DELAYS.length) {
+      console.error('Could not update the email notification history record:', error.message || error);
+    }
+  };
+
+  try {
+    for (let attempt = 0; ; attempt += 1) {
+      let response;
+      try {
+        response = await fetch(BREVO_URL, {
+          method: 'POST',
+          headers: {
+            accept: 'application/json',
+            'api-key': apiKey,
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({
+            sender: { name: "Manu's Resto Manager", email: senderEmail },
+            to: [{ email: recipient }],
+            subject,
+            textContent: message,
+            htmlContent: renderNotificationEmail({ subject, message, type }),
+          }),
+          signal: AbortSignal.timeout(15_000),
+        });
+      } catch (error) {
+        if (attempt < RETRY_DELAYS.length) {
+          await wait(RETRY_DELAYS[attempt]);
+          continue;
+        }
+        throw new Error(`Could not reach Brevo to send email: ${error.message || error}`);
+      }
+
+      const body = await response.text();
+      if (response.ok) {
+        await updateHistory({ status: 'sent', error: null });
+        return true;
+      }
+
+      if ((response.status === 429 || response.status >= 500) && attempt < RETRY_DELAYS.length) {
         await wait(RETRY_DELAYS[attempt]);
         continue;
       }
-      throw new Error(`Could not reach Brevo to send email: ${error.message || error}`);
-    }
 
-    const body = await response.text();
-    if (response.ok) return true;
-
-    if ((response.status === 429 || response.status >= 500) && attempt < RETRY_DELAYS.length) {
-      await wait(RETRY_DELAYS[attempt]);
-      continue;
+      let detail = body;
+      try {
+        const payload = JSON.parse(body);
+        detail = payload.message || payload.code || body;
+      } catch {
+        // Keep Brevo's response text when it is not JSON.
+      }
+      throw new Error(`Brevo rejected the notification (HTTP ${response.status}): ${detail || 'No response details.'}`);
     }
-
-    let detail = body;
-    try {
-      const payload = JSON.parse(body);
-      detail = payload.message || payload.code || body;
-    } catch {
-      // Keep Brevo's response text when it is not JSON.
-    }
-    throw new Error(`Brevo rejected the notification (HTTP ${response.status}): ${detail || 'No response details.'}`);
+  } catch (error) {
+    await updateHistory({ status: 'failed', error: String(error.message || error).slice(0, 1000) });
+    throw error;
   }
 }
 

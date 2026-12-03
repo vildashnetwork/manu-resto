@@ -58,7 +58,7 @@ const countDays = (a, b) => Math.round((b - a) / 86400000) + 1;
 
 /* --------------------------------- calendar --------------------------------- */
 
-function Day({ ms, start, end, today, onPress }) {
+function Day({ ms, start, end, today, onPress, singleDate }) {
   if (!ms) return <View style={s.cell} />;
   const last = singleDate ? start : end ?? start;
   const disabled = ms > today;
@@ -152,7 +152,7 @@ export default function DateRangeSheet({ visible, from, to, onApply, onClose, si
         </View>
         {rows.map((r, i) => (
           <View key={i} style={{ flexDirection: 'row' }}>
-            {r.map((ms, j) => <Day key={j} ms={ms} start={start} end={end} today={today} onPress={pick} />)}
+            {r.map((ms, j) => <Day key={j} ms={ms} start={start} end={end} today={today} onPress={pick} singleDate={singleDate} />)}
           </View>
         ))}
       </View>

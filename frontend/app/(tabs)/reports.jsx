@@ -48,6 +48,14 @@ function plainText(value) {
   return String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
 }
 
+function findCustomer(text, customers) {
+  const wanted = plainText(text);
+  return customers.find((customer) =>
+    plainText(customer.name) === wanted ||
+    (customer.code && plainText(customer.code) === wanted)
+  );
+}
+
 // Validates one sale read from the book against the product list and returns it with its list of issues.
 // Scanned fields are checked before any sale is saved.
 function checkDraft(sale, products, customers) {
@@ -62,15 +70,51 @@ function checkDraft(sale, products, customers) {
     return { ...l, product, qty, unitPrice };
   });
   const total = lines.reduce((sum, l) => sum + l.qty * l.unitPrice, 0);
-  const paid = Number(sale.paid) || 0;
+  const paid = Number(sale.paid ?? (sale.paymentStatus === 'paid' ? total : 0)) || 0;
   const customer = customers.find((item) => item.id === sale.customerId) ||
-    customers.find((item) => plainText(item.name) === plainText(sale.customerText));
+    customers.find((item) =>
+      plainText(item.name) === plainText(sale.customerText) ||
+      (item.code && plainText(item.code) === plainText(sale.customerText))
+    );
   if (!lines.length) issues.push('No product lines');
   if (!Number.isSafeInteger(total)) issues.push('Sale total is too large');
   if (!Number.isSafeInteger(paid) || paid < 0) issues.push('Paid amount needs checking');
   if (paid > total) issues.push('Paid is greater than the total');
   if (paid < total && !customer) issues.push('Credit sale: customer not recognised');
-  return { ...sale, customerId: customer?.id || '', lines, total, paid, issues };
+  const paymentStatus = paid >= total ? 'paid' : paid === 0 ? 'notPaid' : 'partial';
+  return { ...sale, customerId: customer?.id || '', lines, total, paid, paymentStatus, issues };
+}
+
+function TallyQuantity({ value, onChange }) {
+  const count = Number(value) || 0;
+  const marks = count > 0
+    ? `${'||||/'.repeat(Math.floor(count / 5))}${'|'.repeat(count % 5)}`
+    : '—';
+  return (
+    <View style={s.tallyControl}>
+      <View style={s.tallyButtons}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Remove one tally"
+          disabled={count <= 0}
+          onPress={() => onChange(Math.max(0, count - 1))}
+          style={[s.tallyButton, count <= 0 && { opacity: 0.35 }]}
+        >
+          <Ionicons name="remove" size={17} color={colors.forest} />
+        </Pressable>
+        <Text style={s.tallyValue}>{count}</Text>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Add one tally"
+          onPress={() => onChange(count + 1)}
+          style={s.tallyButton}
+        >
+          <Ionicons name="add" size={17} color={colors.forest} />
+        </Pressable>
+      </View>
+      <Text style={s.tallyMarks} numberOfLines={1}>{marks}</Text>
+    </View>
+  );
 }
 
 export default function Reports() {
@@ -125,6 +169,8 @@ export default function Reports() {
   const [scanBusy, setScanBusy] = useState(false);
   const [drafts, setDrafts] = useState(null); // null = still capturing pages, array = review step
   const [scanSaving, setScanSaving] = useState(false);
+  const [addingProductTo, setAddingProductTo] = useState(null);
+  const [productLookup, setProductLookup] = useState('');
 
   const activeKey = presetFor(range.from, range.to);
   const periodTitle = PERIOD_TITLE[activeKey] || 'Sales report';
@@ -358,7 +404,12 @@ export default function Reports() {
       Alert.alert('Permission needed', 'Allow access to the camera or photos to scan the book.');
       return;
     }
-    const opts = { quality: 0.8, mediaTypes: ['images'], allowsMultipleSelection: !fromCamera };
+    const opts = {
+      quality: 1,
+      mediaTypes: ['images'],
+      allowsMultipleSelection: !fromCamera,
+      ...(fromCamera ? { allowsEditing: false, exif: true } : {}),
+    };
     const res = fromCamera
       ? await ImagePicker.launchCameraAsync(opts)
       : await ImagePicker.launchImageLibraryAsync(opts);
@@ -407,7 +458,16 @@ export default function Reports() {
   function updateDraft(key, update) {
     setDrafts((current) => current.map((sale) => {
       if (sale.key !== key) return sale;
-      return { ...checkDraft({ ...sale, ...update }, manualProducts, manualCustomers), key: sale.key, include: sale.include };
+      const merged = { ...sale, ...update };
+      let next = checkDraft(merged, manualProducts, manualCustomers);
+      if (update.paymentStatus === 'paid') {
+        next = checkDraft({ ...merged, paid: next.total }, manualProducts, manualCustomers);
+      } else if (update.paymentStatus === 'notPaid') {
+        next = checkDraft({ ...merged, paid: 0 }, manualProducts, manualCustomers);
+      } else if (update.paymentStatus === undefined && update.paid === undefined && sale.paymentStatus === 'paid') {
+        next = checkDraft({ ...merged, paid: next.total }, manualProducts, manualCustomers);
+      }
+      return { ...next, key: sale.key, idempotencyKey: sale.idempotencyKey, include: sale.include };
     }));
   }
 
@@ -417,6 +477,21 @@ export default function Reports() {
     updateDraft(key, {
       lines: sale.lines.map((line, index) => index === lineIndex ? { ...line, ...update } : line),
     });
+  }
+
+  function addDraftProduct(key, product) {
+    const sale = drafts?.find((item) => item.key === key);
+    if (!sale) return;
+    updateDraft(key, {
+      lines: [...sale.lines, {
+        productId: product.id,
+        text: product.name,
+        qty: 1,
+        unitPrice: Number(product.price) || 0,
+      }],
+    });
+    setProductLookup('');
+    setAddingProductTo(null);
   }
 
   function cancelScan() {
@@ -456,6 +531,7 @@ export default function Reports() {
             tracked: !!l.product.tracked,
           })),
           customerId: x.customerId || null,
+          customerName: x.customerText || 'Cust',
           payments: x.paid > 0 ? [{ method: METHODS.includes(x.method) ? x.method : 'Cash', amount: x.paid }] : [],
           createdAt,
           allowOverLimit: false,
@@ -597,9 +673,9 @@ export default function Reports() {
             <Text style={s.heroLabel}>Total sales · {r.salesCount} {r.salesCount === 1 ? 'sale' : 'sales'}</Text>
             <Money value={r.totalSales} size={38} color="#fff" style={{ marginTop: 2 }} />
             <View style={s.miniRow}>
-              <Mini label="Collected" value={r.cashFromSales} />
+              <Mini label="Cash collected" value={r.cashCollected ?? r.cashFromSales} />
+              <Mini label="Goods received" value={r.goodsReceived || 0} />
               <Mini label="On credit" value={r.creditSales} />
-              <Mini label="Expenses" value={r.expenses} />
             </View>
           </>
         ) : null}
@@ -667,6 +743,7 @@ export default function Reports() {
             <Text style={s.cap}>Cash flow · FCFA</Text>
             <FlowRow icon="arrow-down" label="Collected from these sales" value={r.cashFromSales} sign="+" color={colors.ok} />
             <FlowRow icon="refresh" label="Debt recovered (old credit)" value={r.debtRecovered} sign="+" color={colors.ok} />
+            <FlowRow icon="cube-outline" label="Goods received as payment · not cash" value={r.goodsReceived || 0} sign="+" color={colors.forestMid} />
             <FlowRow icon="arrow-up" label="Expenses paid" value={r.expenses} sign="−" color={colors.danger} />
             <View style={s.flowDivider} />
             <View style={s.netRow}>
@@ -838,6 +915,7 @@ export default function Reports() {
       {/* ---------- Scan the sales book ---------- */}
       <KeyboardSheet visible={scanOpen} title="Scan sales book" onClose={cancelScan} tall>
         <Text style={s.cap}>Sales were made on</Text>
+        <Text style={s.manualHint}>For this grid, put each customer code above their items, or write “Cust” for customers not in the system. The app matches product names from your catalog. Review the OCR results before saving.</Text>
         <View style={s.dateQuickRow}>
           <Chip
             label="Today"
@@ -907,16 +985,26 @@ export default function Reports() {
               {readyCount} ready · {checkCount} need checking
             </Text>
             <Text style={s.manualHint}>
-              Line and sale totals are calculated from quantity × unit price. Written amount and page-total fields are not used.
+              Customer codes are matched to your customer list. Products use catalog prices; adjust quantities with tally marks, confirm Paid or Not paid, and review every OCR match before saving.
             </Text>
             {drafts.length === 0 && <Text style={s.manualHint}>All sales have been handled.</Text>}
             {drafts.map((x) => (
               <Card key={x.key} style={{ marginBottom: 10, opacity: x.issues.length === 0 && !x.include ? 0.5 : 1 }}>
                 <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                  <Text style={[s.saleNo, { flex: 1 }]}>Sale {x.ref || '—'} · {fcfa(x.total)}</Text>
+                  <View style={{ flex: 1, marginRight: 8 }}>
+                    <Text style={s.saleNo}>
+                      {(() => {
+                        const customer = manualCustomers.find((item) => item.id === x.customerId);
+                        return customer
+                          ? `${customer.name}${customer.code ? ` · ${customer.code}` : ''}`
+                          : x.customerText || 'Cust';
+                      })()}
+                    </Text>
+                    <Text style={s.saleSub}>Grid record {x.ref || '—'} · {fcfa(x.total)}</Text>
+                  </View>
                   <Pill
-                    label={x.issues.length ? 'Check' : x.include ? 'OK' : 'Skipped'}
-                    tone={x.issues.length ? 'warn' : x.include ? 'ok' : 'neutral'}
+                    label={x.issues.length ? 'Check' : !x.include ? 'Skipped' : x.paymentStatus === 'paid' ? 'Paid' : x.paymentStatus === 'partial' ? 'Part paid' : 'Not paid'}
+                    tone={x.issues.length ? 'warn' : !x.include ? 'neutral' : x.paymentStatus === 'notPaid' ? 'warn' : 'ok'}
                   />
                 </View>
                 <View style={s.scanTableHeader}>
@@ -930,17 +1018,20 @@ export default function Reports() {
                     <Field
                       accessibilityLabel="Product name"
                       value={l.text}
-                      onChangeText={(text) => updateDraftLine(x.key, i, { text, productId: matchProduct(text, manualProducts)?.id || null })}
+                      onChangeText={(text) => {
+                        const product = matchProduct(text, manualProducts);
+                        updateDraftLine(x.key, i, {
+                          text,
+                          productId: product?.id || null,
+                          ...(product ? { unitPrice: Number(product.price) || 0 } : {}),
+                        });
+                      }}
                       style={s.scanProduct}
                       inputStyle={s.scanInput}
                     />
-                    <Field
-                      accessibilityLabel="Quantity"
-                      keyboardType="number-pad"
-                      value={String(l.qty || '')}
-                      onChangeText={(value) => updateDraftLine(x.key, i, { qty: Number(value.replace(/[^\d]/g, '')) || 0 })}
-                      style={s.scanQty}
-                      inputStyle={[s.scanInput, { textAlign: 'center' }]}
+                    <TallyQuantity
+                      value={l.qty}
+                      onChange={(qty) => updateDraftLine(x.key, i, { qty })}
                     />
                     <Field
                       accessibilityLabel="Unit price"
@@ -953,23 +1044,63 @@ export default function Reports() {
                     <Text style={[s.scanAmount, s.scanLineTotal]}>{fcfa(l.qty * l.unitPrice)}</Text>
                   </View>
                 ))}
+                <Btn
+                  small
+                  variant="soft"
+                  icon="add-circle-outline"
+                  title={addingProductTo === x.key ? 'Close product search' : 'Add product from catalog'}
+                  style={{ alignSelf: 'flex-start', marginTop: 8 }}
+                  onPress={() => {
+                    setProductLookup('');
+                    setAddingProductTo((current) => current === x.key ? null : x.key);
+                  }}
+                />
+                {addingProductTo === x.key ? (
+                  <View style={s.productSearchBox}>
+                    <Field label="Find a product by name" value={productLookup} onChangeText={setProductLookup} />
+                    <View style={s.productSuggestions}>
+                      {manualProducts
+                        .filter((product) => product.name.toLowerCase().includes(productLookup.trim().toLowerCase()))
+                        .slice(0, 8)
+                        .map((product) => (
+                          <Chip
+                            key={product.id}
+                            label={`${product.name} · ${fcfa(product.price)}`}
+                            onPress={() => addDraftProduct(x.key, product)}
+                          />
+                        ))}
+                    </View>
+                  </View>
+                ) : null}
                 <View style={s.scanSaleDetails}>
                   <Field
-                    label="Customer (credit only)"
+                    label="Customer code/name"
                     value={x.customerText || ''}
-                    onChangeText={(customerText) => updateDraft(x.key, { customerText, customerId: '' })}
-                    placeholder="Walk-in"
+                    onChangeText={(customerText) => updateDraft(x.key, { customerText, customerId: findCustomer(customerText, manualCustomers)?.id || '' })}
+                    placeholder="Code or Cust"
                     style={{ flex: 1 }}
                     inputStyle={s.scanInput}
                   />
+                  <View style={s.statusChoices}>
+                    <Text style={s.saleSub}>Payment status</Text>
+                    <View style={{ flexDirection: 'row', gap: 5 }}>
+                      <Chip label="Paid" active={x.paymentStatus === 'paid'} onPress={() => updateDraft(x.key, { paymentStatus: 'paid' })} />
+                      <Chip label="Not paid" active={x.paymentStatus === 'notPaid'} onPress={() => updateDraft(x.key, { paymentStatus: 'notPaid' })} />
+                    </View>
+                  </View>
+                </View>
+                <View style={s.scanSaleDetails}>
                   <Field
-                    label="Paid"
+                    label="Paid amount (FCFA)"
                     keyboardType="number-pad"
                     value={String(x.paid || '')}
                     onChangeText={(value) => updateDraft(x.key, { paid: Number(value.replace(/[^\d]/g, '')) || 0 })}
-                    style={{ width: 110 }}
+                    style={{ width: 160 }}
                     inputStyle={[s.scanInput, { textAlign: 'right' }]}
                   />
+                  <Text style={[s.saleSub, { flex: 1, marginBottom: 14 }]}>
+                    {x.paymentStatus === 'notPaid' ? `Credit · ${fcfa(Math.max(0, x.total - x.paid))}` : x.paymentStatus === 'paid' ? 'Settled' : `Balance · ${fcfa(Math.max(0, x.total - x.paid))}`}
+                  </Text>
                 </View>
                 <Text style={s.saleSub}>Payment method</Text>
                 <View style={s.scanMethods}>
@@ -1275,9 +1406,17 @@ const s = StyleSheet.create({
   scanTableHeader: { flexDirection: 'row', alignItems: 'center', marginTop: 14, paddingBottom: 5, borderBottomWidth: 1, borderBottomColor: colors.line },
   scanTableRow: { flexDirection: 'row', alignItems: 'center', gap: 5, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.line },
   scanProduct: { flex: 1, minWidth: 0 },
-  scanQty: { width: 42 },
+  scanQty: { width: 88 },
   scanPrice: { width: 76 },
   scanAmount: { width: 82, textAlign: 'right' },
+  tallyControl: { width: 88, alignItems: 'center', marginBottom: 12 },
+  tallyButtons: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', width: '100%' },
+  tallyButton: { width: 27, height: 30, alignItems: 'center', justifyContent: 'center', borderRadius: 8, backgroundColor: colors.forestTint },
+  tallyValue: { minWidth: 20, color: colors.ink, fontSize: 14, fontWeight: '800', textAlign: 'center' },
+  tallyMarks: { maxWidth: '100%', color: colors.forest, fontSize: 12, fontWeight: '800', marginTop: 1 },
+  productSearchBox: { backgroundColor: colors.forestTint, padding: 10, borderRadius: 12, marginTop: 8, marginBottom: 8 },
+  productSuggestions: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  statusChoices: { flex: 1 },
   scanHead: { color: colors.muted, fontSize: 10, fontWeight: '800', textTransform: 'uppercase' },
   scanInput: { minHeight: 38, fontSize: 12, paddingHorizontal: 6, paddingVertical: 4 },
   scanLineTotal: { color: colors.ink, fontSize: 11, fontWeight: '700' },

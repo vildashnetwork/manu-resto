@@ -2,7 +2,7 @@
   "expo": {
     "name": "Manu's Resto Manager",
     "slug": "manus-resto-manager",
-    "version": "0.1.2",
+    "version": "0.1",
     "orientation": "portrait",
     "scheme": "manusresto",
     "icon": "./public/bglogo.png",
@@ -40,7 +40,7 @@
     "android": {
       "package": "com.manusresto.manager",
       "googleServicesFile": "./google-services.json",
-      "versionCode": 36,
+      "versionCode": 3,
       "adaptiveIcon": {
         "foregroundImage": "./public/nobglogo.png",
         "backgroundColor": "#0B3827"
@@ -65,7 +65,7 @@
         }
       },
       "eas": {
-        "projectId": "1b7e4ecd-076d-4ec9-876a-dfecba71c2f6"
+        "projectId": "eb351527-ae50-455c-aef5-30b9e23c8522"
       }
     }
   }

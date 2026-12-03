@@ -1,9 +1,13 @@
 import { Router } from 'express';
 import mongoose from 'mongoose';
 import {
+  AIMessage,
+  AIThread,
   Customer,
+  CustomerActivity,
   Expense,
   Ledger,
+  Notification,
   Payment,
   Product,
   Sale,
@@ -11,10 +15,12 @@ import {
   Setting,
   StockMovement,
 } from './models.js';
+import { askManuAI } from './ai.js';
 import { notifyAdmin, notifyUrgentAdmin, sendTestEmail } from './email.js';
 
 const router = Router();
 const METHODS = ['Cash', 'MTN MoMo', 'Xcash', 'Orange Money', 'Bank transfer'];
+const GOODS_METHOD = 'Payment by Goods (Stock Exchange)';
 const NOTIFICATION_PREFERENCES = [
   'lowStock', 'creditDebt', 'expenses', 'dailySummary', 'urgentDebt', 'outOfStock',
   'sales', 'stock', 'customerPayments', 'noSales',
@@ -204,6 +210,127 @@ router.post('/settings/test-email', asyncRoute(async (req, res) => {
   }
 }));
 
+router.get('/notifications/unread-count', asyncRoute(async (req, res) => {
+  const count = await Notification.countDocuments({ readAt: null });
+  res.json({ unreadCount: count });
+}));
+
+router.get('/notifications', asyncRoute(async (req, res) => {
+  const limit = Number(req.query.limit ?? 100);
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw httpError(400, 'Invalid notification limit.');
+  const [notifications, unreadCount] = await Promise.all([
+    Notification.find().sort({ created_at: -1, _id: -1 }).limit(limit).lean(),
+    Notification.countDocuments({ readAt: null }),
+  ]);
+  res.json({
+    notifications: notifications.map((notification) => ({ ...notification, id: String(notification._id) })),
+    unreadCount,
+  });
+}));
+
+router.patch('/notifications/:id/read', asyncRoute(async (req, res) => {
+  if (!isId(req.params.id)) throw httpError(400, 'Invalid notification ID.');
+  const notification = await Notification.findByIdAndUpdate(
+    req.params.id,
+    { $set: { readAt: Date.now() } },
+    { new: true }
+  ).lean();
+  if (!notification) throw httpError(404, 'Notification not found.');
+  res.json({ notification: { ...notification, id: String(notification._id) } });
+}));
+
+router.post('/notifications/read-all', asyncRoute(async (req, res) => {
+  const result = await Notification.updateMany({ readAt: null }, { $set: { readAt: Date.now() } });
+  res.json({ markedRead: result.modifiedCount });
+}));
+
+router.get('/ai/threads', asyncRoute(async (req, res) => {
+  const threads = await AIThread.find().sort({ updated_at: -1 }).limit(100)
+    .select('title preview created_at updated_at').lean();
+  res.json({ threads: threads.map((thread) => ({ ...thread, id: String(thread._id) })) });
+}));
+
+router.post('/ai/threads', asyncRoute(async (req, res) => {
+  const [thread] = await AIThread.create([{ title: 'New chat', preview: '' }]);
+  res.status(201).json({ thread: { ...thread.toObject(), id: String(thread._id) } });
+}));
+
+router.get('/ai/threads/:id', asyncRoute(async (req, res) => {
+  if (!isId(req.params.id)) throw httpError(400, 'Invalid chat ID.');
+  const thread = await AIThread.findById(req.params.id).lean();
+  if (!thread) throw httpError(404, 'Chat not found.');
+  const messages = await AIMessage.find({ threadId: thread._id }).sort({ created_at: 1, _id: 1 }).limit(200).lean();
+  res.json({
+    thread: { ...thread, id: String(thread._id) },
+    messages: messages.map((message) => ({ ...message, id: String(message._id), threadId: String(message.threadId) })),
+  });
+}));
+
+router.delete('/ai/threads/:id', asyncRoute(async (req, res) => {
+  if (!isId(req.params.id)) throw httpError(400, 'Invalid chat ID.');
+  const deleted = await AIThread.findByIdAndDelete(req.params.id);
+  if (!deleted) throw httpError(404, 'Chat not found.');
+  await AIMessage.deleteMany({ threadId: deleted._id });
+  res.json({ deleted: true });
+}));
+
+router.post('/ai/threads/:id/messages', asyncRoute(async (req, res) => {
+  if (!isId(req.params.id)) throw httpError(400, 'Invalid chat ID.');
+  const content = typeof req.body.content === 'string' ? req.body.content.trim() : '';
+  if (!content) throw httpError(400, 'Write a message before sending it.');
+  if (content.length > 4000) throw httpError(400, 'Messages must be 4,000 characters or fewer.');
+  const thread = await AIThread.findById(req.params.id);
+  if (!thread) throw httpError(404, 'Chat not found.');
+
+  let replyTo = null;
+  let quotedMessage = null;
+  if (req.body.replyTo !== undefined && req.body.replyTo !== null) {
+    if (!isId(req.body.replyTo)) throw httpError(400, 'Invalid reply target.');
+    quotedMessage = await AIMessage.findOne({ _id: req.body.replyTo, threadId: thread._id }).lean();
+    if (!quotedMessage) throw httpError(404, 'The message you are replying to was not found in this chat.');
+    replyTo = quotedMessage._id;
+  }
+
+  const [userMessage] = await AIMessage.create([{
+    threadId: thread._id,
+    role: 'user',
+    content,
+    replyTo,
+  }]);
+  const now = Date.now();
+  if (thread.title === 'New chat') thread.title = content.replace(/\s+/g, ' ').slice(0, 64);
+  thread.preview = content.replace(/\s+/g, ' ').slice(0, 160);
+  thread.updated_at = now;
+  await thread.save();
+
+  const history = await AIMessage.find({ threadId: thread._id })
+    .sort({ created_at: -1, _id: -1 }).limit(24).lean();
+  const modelMessages = history.reverse().map((message) => ({ role: message.role, content: message.content }));
+  if (quotedMessage) {
+    const last = modelMessages[modelMessages.length - 1];
+    modelMessages[modelMessages.length - 1] = {
+      ...last,
+      content: `Replying to this earlier message: "${quotedMessage.content.slice(0, 1000)}"\n\n${last.content}`,
+    };
+  }
+  const answer = await askManuAI(modelMessages);
+  const [assistantMessage] = await AIMessage.create([{
+    threadId: thread._id,
+    role: 'assistant',
+    content: answer.content,
+    replyTo: userMessage._id,
+    sources: answer.sources,
+  }]);
+  thread.preview = answer.content.replace(/\s+/g, ' ').slice(0, 160);
+  thread.updated_at = Date.now();
+  await thread.save();
+  res.status(201).json({
+    userMessage: { ...userMessage.toObject(), id: String(userMessage._id) },
+    assistantMessage: { ...assistantMessage.toObject(), id: String(assistantMessage._id) },
+    thread: { ...thread.toObject(), id: String(thread._id) },
+  });
+}));
+
 router.get('/products', asyncRoute(async (req, res) => {
   const products = await Product.find({ active: true }).sort({ category: 1, name: 1 }).lean();
   res.json({ products: products.map(serializeProduct) });
@@ -357,6 +484,95 @@ router.post('/stock/movements', asyncRoute(async (req, res) => {
   res.status(201).json({ product: serializeProduct(result.product) });
 }));
 
+router.get('/stock/movements', asyncRoute(async (req, res) => {
+  const limit = Number(req.query.limit ?? 40);
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw httpError(400, 'Invalid stock movement limit.');
+  const movements = await StockMovement.find().sort({ created_at: -1, _id: -1 }).limit(limit)
+    .populate('productId', 'name unit')
+    .lean();
+  res.json({
+    movements: movements.map((movement) => ({
+      ...movement,
+      id: String(movement._id),
+      product_id: movement.productId ? String(movement.productId._id) : null,
+      product_name: movement.productId?.name || 'Deleted product',
+      unit: movement.productId?.unit || 'unit',
+    })),
+  });
+}));
+
+router.post('/stock/exchanges', asyncRoute(async (req, res) => {
+  const { idempotencyKey, outgoingProductId, outgoingQty, incomingProductId, incomingQty, customerName } = req.body;
+  if (typeof idempotencyKey !== 'string' || !idempotencyKey.trim()) throw httpError(400, 'Idempotency key is required.');
+  if (!isId(outgoingProductId) || !isId(incomingProductId) || outgoingProductId === incomingProductId) {
+    throw httpError(400, 'Choose two different valid products for the exchange.');
+  }
+  if (!Number.isSafeInteger(outgoingQty) || outgoingQty < 1 || !Number.isSafeInteger(incomingQty) || incomingQty < 1) {
+    throw httpError(400, 'Exchange quantities must be positive whole numbers.');
+  }
+  const existing = await CustomerActivity.findOne({ idempotencyKey: idempotencyKey.trim() });
+  if (existing) return res.json({ duplicate: true, activity: existing });
+
+  try {
+    const activity = await withTransaction(async (session) => {
+      const products = await Product.find({
+        _id: { $in: [outgoingProductId, incomingProductId] },
+        active: true,
+        tracked: true,
+      }).session(session);
+      if (products.length !== 2) throw httpError(400, 'Both products must be active and have stock tracking enabled.');
+      const outgoing = products.find((product) => String(product._id) === outgoingProductId);
+      const incoming = products.find((product) => String(product._id) === incomingProductId);
+      if (outgoing.stock < outgoingQty) throw httpError(409, `Not enough stock for ${outgoing.name}.`);
+      if (!Number.isSafeInteger(outgoing.price * outgoingQty) || !Number.isSafeInteger(incoming.price * incomingQty) ||
+        !Number.isSafeInteger(incoming.stock + incomingQty)) {
+        throw httpError(400, 'Exchange quantity or value is too large.');
+      }
+
+      const [created] = await CustomerActivity.create([{
+        type: 'stock_exchange',
+        customer_name: typeof customerName === 'string' ? customerName.trim() || null : null,
+        outgoingItems: [{
+          productId: outgoing._id, product_name: outgoing.name, unit_price: outgoing.price,
+          qty: outgoingQty, line_total: outgoing.price * outgoingQty,
+        }],
+        incomingItems: [{
+          productId: incoming._id, product_name: incoming.name, unit_price: incoming.price,
+          qty: incomingQty, line_total: incoming.price * incomingQty,
+        }],
+        idempotencyKey: idempotencyKey.trim(),
+      }], { session, ordered: true });
+
+      const removed = await Product.updateOne(
+        { _id: outgoing._id, active: true, tracked: true, stock: { $gte: outgoingQty } },
+        { $inc: { stock: -outgoingQty } },
+        { session }
+      );
+      if (removed.modifiedCount !== 1) throw httpError(409, `Not enough stock for ${outgoing.name}.`);
+      const added = await Product.updateOne(
+        { _id: incoming._id, active: true, tracked: true },
+        { $inc: { stock: incomingQty } },
+        { session }
+      );
+      if (added.modifiedCount !== 1) throw httpError(409, `${incoming.name} is no longer available for exchange.`);
+
+      const note = `Exchange: gave ${outgoingQty} ${outgoing.name}; received ${incomingQty} ${incoming.name}.`;
+      await StockMovement.create([
+        { productId: outgoing._id, type: 'exchange_out', qty: -outgoingQty, note, refId: String(created._id) },
+        { productId: incoming._id, type: 'exchange_in', qty: incomingQty, note, refId: String(created._id) },
+      ], { session, ordered: true });
+      return created;
+    });
+    res.status(201).json({ duplicate: false, activity });
+  } catch (error) {
+    if (error.code === 11000) {
+      const duplicate = await CustomerActivity.findOne({ idempotencyKey: idempotencyKey.trim() });
+      if (duplicate) return res.json({ duplicate: true, activity: duplicate });
+    }
+    throw error;
+  }
+}));
+
 router.get('/customers', asyncRoute(async (req, res) => {
   const customers = await Customer.find({ active: true }).sort({ name: 1 }).lean();
   res.json({ customers: customers.map(serializeCustomer) });
@@ -459,13 +675,78 @@ router.get('/customers/:id/statement', asyncRoute(async (req, res) => {
   if (!isId(req.params.id)) throw httpError(400, 'Invalid customer ID.');
   const customer = await Customer.exists({ _id: req.params.id, active: true });
   if (!customer) throw httpError(404, 'Customer not found.');
-  const entries = await Ledger.find({ customerId: req.params.id }).sort({ created_at: 1, _id: 1 }).lean();
+  const [entries, sales] = await Promise.all([
+    Ledger.find({ customerId: req.params.id }).sort({ created_at: 1, _id: 1 }).lean(),
+    Sale.find({ customerId: req.params.id }).sort({ created_at: 1, _id: 1 }).lean(),
+  ]);
+  const ledgerSaleIds = new Set(entries.filter((entry) => entry.ref_type === 'sale').map((entry) => entry.ref_id));
+  const transactions = [
+    ...entries,
+    ...sales
+      .filter((sale) => !ledgerSaleIds.has(String(sale._id)))
+      .map((sale) => ({
+        _id: sale._id,
+        type: 'sale',
+        status: sale.status,
+        amount: 0,
+        transaction_amount: sale.total,
+        ref_type: 'sale',
+        ref_id: String(sale._id),
+        note: `Sale ${sale.receipt_no}${sale.status === 'cancelled' ? ' · cancelled' : ''}`,
+        created_at: sale.created_at,
+      })),
+  ].sort((a, b) => a.created_at - b.created_at || String(a._id).localeCompare(String(b._id)));
   let balance = 0;
-  const statement = entries.map((entry) => {
+  const statement = transactions.map((entry) => {
     balance += entry.amount;
     return { ...entry, id: String(entry._id), balance };
   }).reverse();
   res.json({ statement });
+}));
+
+router.get('/customers/:id/transactions/:entryId', asyncRoute(async (req, res) => {
+  const { id, entryId } = req.params;
+  if (!isId(id) || !isId(entryId)) throw httpError(400, 'Invalid customer transaction.');
+  let entry = await Ledger.findOne({ _id: entryId, customerId: id }).lean();
+  if (!entry) {
+    const sale = await Sale.findOne({ _id: entryId, customerId: id }).lean();
+    if (!sale) throw httpError(404, 'Customer transaction not found.');
+    const balanceAtSale = await Ledger.aggregate([
+      { $match: { customerId: sale.customerId, created_at: { $lte: sale.created_at } } },
+      { $group: { _id: null, balance: { $sum: '$amount' } } },
+    ]);
+    const payments = await Payment.find({ saleId: sale._id }).sort({ created_at: 1 }).lean();
+    entry = {
+      _id: sale._id,
+      id: String(sale._id),
+      type: 'sale',
+      status: sale.status,
+      amount: 0,
+      transaction_amount: sale.total,
+      ref_type: 'sale',
+      ref_id: String(sale._id),
+      note: `Sale ${sale.receipt_no}${sale.status === 'cancelled' ? ' · cancelled' : ''}`,
+      created_at: sale.created_at,
+      balance: balanceAtSale[0]?.balance || 0,
+    };
+    return res.json({ transaction: { entry, sale, payments, activity: null } });
+  }
+
+  let sale = null;
+  let payments = [];
+  let activity = null;
+  if (entry.ref_type === 'sale' && isId(entry.ref_id)) {
+    sale = await Sale.findById(entry.ref_id).lean();
+    if (sale) payments = await Payment.find({ saleId: sale._id }).sort({ created_at: 1 }).lean();
+  } else if (entry.ref_type === 'settlement' && isId(entry.ref_id)) {
+    activity = await CustomerActivity.findById(entry.ref_id).lean();
+    if (activity) payments = await Payment.find({ settlementId: String(activity._id) }).sort({ created_at: 1 }).lean();
+  } else if (entry.ref_type === 'payment' && isId(entry.ref_id)) {
+    payments = await Payment.find({ _id: entry.ref_id }).lean();
+    const settlementId = payments[0]?.settlementId;
+    if (settlementId && isId(settlementId)) activity = await CustomerActivity.findById(settlementId).lean();
+  }
+  res.json({ transaction: { entry: { ...entry, id: String(entry._id) }, sale, payments, activity } });
 }));
 
 router.post('/payments/repayments', asyncRoute(async (req, res) => {
@@ -516,6 +797,111 @@ router.post('/payments/repayments', asyncRoute(async (req, res) => {
     if (error.code === 11000) {
       const duplicate = await Payment.findOne({ idempotencyKey: idempotencyKey.trim() });
       if (duplicate) return res.json({ duplicate: true, paymentId: String(duplicate._id) });
+    }
+    throw error;
+  }
+}));
+
+router.post('/payments/goods-settlements', asyncRoute(async (req, res) => {
+  const { idempotencyKey, customerId, cashAmount = 0, goodsItems = [] } = req.body;
+  const createdAt = parseRecordDate(req.body.createdAt, 'Payment date');
+  if (typeof idempotencyKey !== 'string' || !idempotencyKey.trim()) throw httpError(400, 'Idempotency key is required.');
+  if (!isId(customerId)) throw httpError(400, 'Select a valid customer.');
+  if (!Number.isSafeInteger(cashAmount) || cashAmount < 0) throw httpError(400, 'Cash amount must be a non-negative whole number.');
+  if (!Array.isArray(goodsItems) || goodsItems.length > 10) throw httpError(400, 'Choose no more than ten goods items.');
+  if (cashAmount === 0 && goodsItems.length === 0) throw httpError(400, 'Enter cash or select goods received.');
+
+  const existing = await CustomerActivity.findOne({ idempotencyKey: idempotencyKey.trim() });
+  if (existing) return res.json({ duplicate: true, activity: existing });
+  try {
+    const result = await withTransaction(async (session) => {
+      const customer = await Customer.findOne({ _id: customerId, active: true }).session(session);
+      if (!customer) throw httpError(404, 'Customer not found.');
+      if (customer.balance <= 0) throw httpError(400, 'This customer has no outstanding debt.');
+
+      const prepared = [];
+      for (const item of goodsItems) {
+        if (!isId(item.productId) || !Number.isSafeInteger(item.qty) || item.qty < 1) {
+          throw httpError(400, 'Each goods item needs a valid product and positive whole-number quantity.');
+        }
+        const product = await Product.findOne({ _id: item.productId, active: true, tracked: true }).session(session);
+        if (!product) throw httpError(400, 'Goods received must be an active, stock-tracked product.');
+        if (!Number.isSafeInteger(product.price * item.qty) || !Number.isSafeInteger(product.stock + item.qty)) {
+          throw httpError(400, 'Goods quantity or value is too large.');
+        }
+        prepared.push({
+          product,
+          item: {
+            productId: product._id,
+            product_name: product.name,
+            unit_price: product.price,
+            qty: item.qty,
+            line_total: product.price * item.qty,
+          },
+        });
+      }
+
+      const goodsValue = prepared.reduce((sum, item) => sum + item.item.line_total, 0);
+      const amountApplied = cashAmount + goodsValue;
+      if (!Number.isSafeInteger(amountApplied) || amountApplied > customer.balance) {
+        throw httpError(400, `Payment exceeds outstanding balance (${customer.balance}).`);
+      }
+      const [activity] = await CustomerActivity.create([{
+        type: 'goods_settlement',
+        customerId: customer._id,
+        customer_name: customer.name,
+        cashAmount,
+        goodsValue,
+        amountApplied,
+        incomingItems: prepared.map(({ item }) => item),
+        idempotencyKey: idempotencyKey.trim(),
+        created_at: createdAt,
+      }], { session, ordered: true });
+
+      const paymentRows = [];
+      if (cashAmount > 0) paymentRows.push({
+        kind: 'repayment', customerId: customer._id, method: 'Cash', amount: cashAmount,
+        settlementId: String(activity._id), idempotencyKey: `${idempotencyKey.trim()}:cash`, created_at: createdAt,
+      });
+      if (goodsValue > 0) paymentRows.push({
+        kind: 'repayment', customerId: customer._id, method: GOODS_METHOD, amount: goodsValue,
+        settlementId: String(activity._id), idempotencyKey: `${idempotencyKey.trim()}:goods`, created_at: createdAt,
+      });
+      await Payment.create(paymentRows, { session, ordered: true });
+      await Customer.updateOne({ _id: customer._id }, { $inc: { balance: -amountApplied } }, { session });
+      await Ledger.create([{
+        customerId: customer._id,
+        type: 'payment',
+        amount: -amountApplied,
+        ref_type: 'settlement',
+        ref_id: String(activity._id),
+        note: `Debt settled with ${cashAmount ? `FCFA ${cashAmount.toLocaleString()} cash` : 'goods'}${goodsValue ? ` and FCFA ${goodsValue.toLocaleString()} in goods` : ''}`,
+        created_at: createdAt,
+      }], { session, ordered: true });
+
+      for (const { product, item } of prepared) {
+        const updated = await Product.updateOne(
+          { _id: product._id, active: true, tracked: true },
+          { $inc: { stock: item.qty } },
+          { session }
+        );
+        if (updated.modifiedCount !== 1) throw httpError(409, `${product.name} is no longer available for stock tracking.`);
+        await StockMovement.create([{
+          productId: product._id,
+          type: 'payment_goods',
+          qty: item.qty,
+          note: `Received from ${customer.name} as debt payment`,
+          refId: String(activity._id),
+          created_at: createdAt,
+        }], { session, ordered: true });
+      }
+      return { activity, customerName: customer.name, balance: customer.balance - amountApplied };
+    });
+    res.status(201).json({ duplicate: false, ...result });
+  } catch (error) {
+    if (error.code === 11000) {
+      const duplicate = await CustomerActivity.findOne({ idempotencyKey: idempotencyKey.trim() });
+      if (duplicate) return res.json({ duplicate: true, activity: duplicate });
     }
     throw error;
   }
@@ -944,9 +1330,19 @@ router.get('/reports', asyncRoute(async (req, res) => {
   const salePayments = payments.filter((payment) => payment.kind === 'sale');
   const repayments = payments.filter((payment) => payment.kind === 'repayment');
   const totalSales = completed.reduce((sum, sale) => sum + sale.total, 0);
-  const cashFromSales = salePayments.reduce((sum, payment) => sum + payment.amount, 0);
+  const cashFromSales = salePayments
+    .filter((payment) => payment.method !== GOODS_METHOD)
+    .reduce((sum, payment) => sum + payment.amount, 0);
+  const goodsReceived = payments
+    .filter((payment) => payment.method === GOODS_METHOD)
+    .reduce((sum, payment) => sum + payment.amount, 0);
+  const cashCollected = payments
+    .filter((payment) => payment.method === 'Cash')
+    .reduce((sum, payment) => sum + payment.amount, 0);
   const creditSales = completed.reduce((sum, sale) => sum + sale.credit_amount, 0);
-  const debtRecovered = repayments.reduce((sum, payment) => sum + payment.amount, 0);
+  const debtRecovered = repayments
+    .filter((payment) => payment.method !== GOODS_METHOD)
+    .reduce((sum, payment) => sum + payment.amount, 0);
   const expenseTotal = expenses.reduce((sum, expense) => sum + expense.amount, 0);
   const cashSales = salePayments.filter((payment) => payment.method === 'Cash').reduce((sum, payment) => sum + payment.amount, 0);
   const cashRepayments = repayments.filter((payment) => payment.method === 'Cash').reduce((sum, payment) => sum + payment.amount, 0);
@@ -978,6 +1374,8 @@ router.get('/reports', asyncRoute(async (req, res) => {
       salesCount: completed.length,
       totalSales,
       cashFromSales,
+      cashCollected,
+      goodsReceived,
       creditSales,
       debtRecovered,
       expenses: expenseTotal,

@@ -7,11 +7,11 @@ import { Ionicons } from '@expo/vector-icons';
 import { useCameraPermission } from 'react-native-vision-camera';
 import NativeBarcodeScanner from '../../src/components/NativeBarcodeScanner';
 import {
-  Hero, Card, Btn, Chip, Field, SearchBox, IconDot, Pill, Empty, Fab, useLoad, ScreenShimmer, screenStyle, body,
+  Hero, Card, Btn, Chip, Field, SearchBox, IconDot, Pill, Empty, Fab, Section, useLoad, ScreenShimmer, screenStyle, body,
 } from '../../src/components/ui';
-import { getProducts, createProduct, updateProduct, addStockMovement, deleteProduct } from '../../src/api/repo';
+import { getProducts, getStockMovements, createProduct, updateProduct, addStockMovement, deleteProduct } from '../../src/api/repo';
 import { chooseAndUploadProductImage } from '../../src/api/cloudinary';
-import { fcfa, parseAmount } from '../../src/utils';
+import { fcfa, parseAmount, fmtDateTime } from '../../src/utils';
 import { colors, CATEGORY_ICONS, radius, shadow } from '../../src/theme';
 
 const CATEGORIES = ['Meals', 'Drinks', 'Snacks', 'Other'];
@@ -99,7 +99,12 @@ const ks = StyleSheet.create({
 });
 
 export default function Stock() {
-  const [products, reload, loading] = useLoad(getProducts);
+  const [inventory, reload, loading] = useLoad(async () => ({
+    products: await getProducts(),
+    movements: await getStockMovements(),
+  }));
+  const products = inventory?.products;
+  const movements = inventory?.movements || [];
   const [add, setAdd] = useState(false);
   const [editing, setEditing] = useState(null);
   const [f, setF] = useState(EMPTY);
@@ -412,6 +417,30 @@ export default function Stock() {
               />
             </Card>
           )}
+
+          <Section title="Recent stock movements">
+            <Card style={{ paddingVertical: 4 }}>
+              {movements.length === 0 ? <Empty icon="swap-vertical-outline" title="No stock movements yet" /> : movements.map((movement, index) => (
+                <View key={movement.id} style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 11, borderBottomWidth: index === movements.length - 1 ? 0 : StyleSheet.hairlineWidth, borderBottomColor: colors.line }}>
+                  <IconDot
+                    name={movement.qty > 0 ? 'arrow-down-circle-outline' : 'arrow-up-circle-outline'}
+                    size={34}
+                    color={movement.qty > 0 ? colors.ok : colors.danger}
+                    bg={movement.qty > 0 ? colors.okTint : colors.dangerTint}
+                  />
+                  <View style={{ flex: 1, marginLeft: 10 }}>
+                    <Text style={{ color: colors.ink, fontWeight: '800' }}>{movement.product_name}</Text>
+                    <Text style={{ color: colors.muted, fontSize: 12, marginTop: 2 }} numberOfLines={2}>
+                      {fmtDateTime(movement.created_at)} · {movement.note || movement.type.replace(/_/g, ' ')}
+                    </Text>
+                  </View>
+                  <Text style={{ color: movement.qty > 0 ? colors.ok : colors.danger, fontWeight: '900' }}>
+                    {movement.qty > 0 ? '+' : ''}{movement.qty} {movement.unit}
+                  </Text>
+                </View>
+              ))}
+            </Card>
+          </Section>
         </View>
       </ScrollView>
 

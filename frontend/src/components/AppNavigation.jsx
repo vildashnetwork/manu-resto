@@ -3,9 +3,11 @@ import { ActivityIndicator, Image, Modal, Pressable, StyleSheet, Text, View } fr
 import { Ionicons } from '@expo/vector-icons';
 import { usePathname, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { getUnreadNotificationCount } from '../api/repo';
 import { colors, radius } from '../theme';
 
 export const DrawerContext = React.createContext(() => {});
+export const NotificationContext = React.createContext({ unreadCount: 0, refreshUnreadCount: async () => {} });
 export const RefreshContext = React.createContext({
   registerRefresh: () => {},
   unregisterRefresh: () => {},
@@ -13,6 +15,29 @@ export const RefreshContext = React.createContext({
   refreshing: false,
   canRefresh: false,
 });
+
+export function NotificationProvider({ children }) {
+  const [unreadCount, setUnreadCount] = React.useState(0);
+  const refreshUnreadCount = React.useCallback(async () => {
+    try {
+      setUnreadCount(await getUnreadNotificationCount());
+    } catch (error) {
+      console.warn('Could not refresh notification count:', error.message || error);
+    }
+  }, []);
+
+  React.useEffect(() => {
+    refreshUnreadCount();
+    const timer = setInterval(refreshUnreadCount, 30_000);
+    return () => clearInterval(timer);
+  }, [refreshUnreadCount]);
+
+  return (
+    <NotificationContext.Provider value={{ unreadCount, refreshUnreadCount }}>
+      {children}
+    </NotificationContext.Provider>
+  );
+}
 
 export function RefreshProvider({ children }) {
   const [handler, setHandler] = React.useState(null);
@@ -45,6 +70,9 @@ const LINKS = [
   { label: 'Home', path: '/', icon: 'home-outline' },
   { label: 'Sales', path: '/sales', icon: 'cart-outline' },
   { label: 'Customers', path: '/customers', icon: 'people-outline' },
+  { label: 'Settlements & exchanges', path: '/settlements', icon: 'swap-horizontal-outline' },
+  { label: 'ManuAI', path: '/manuai', icon: 'sparkles-outline' },
+  { label: 'Notifications', path: '/notifications', icon: 'notifications-outline' },
   { label: 'Stock', path: '/stock', icon: 'cube-outline' },
   { label: 'Reports', path: '/reports', icon: 'bar-chart-outline' },
   { label: 'Settings', path: '/settings', icon: 'settings-outline' },
@@ -90,6 +118,36 @@ export function RefreshButton() {
         ? <ActivityIndicator size="small" color="#fff" />
         : <Ionicons name="refresh" size={22} color={canRefresh ? '#fff' : 'rgba(255,255,255,0.5)'} />}
     </Pressable>
+  );
+}
+
+export function NotificationButton() {
+  const router = useRouter();
+  const { unreadCount } = React.useContext(NotificationContext);
+  return (
+    <Pressable
+      onPress={() => router.push('/notifications')}
+      accessibilityRole="button"
+      accessibilityLabel={unreadCount > 0 ? `${unreadCount} unread notifications` : 'Notifications'}
+      hitSlop={8}
+      style={s.notificationButton}
+    >
+      <Ionicons name="notifications-outline" size={22} color="#fff" />
+      {unreadCount > 0 ? (
+        <View style={s.notificationBadge}>
+          <Text style={s.notificationBadgeText}>{unreadCount > 99 ? '99+' : unreadCount}</Text>
+        </View>
+      ) : null}
+    </Pressable>
+  );
+}
+
+export function HeaderActions() {
+  return (
+    <View style={s.headerActions}>
+      <NotificationButton />
+      <RefreshButton />
+    </View>
   );
 }
 
@@ -175,4 +233,8 @@ const s = StyleSheet.create({
   headerName: { color: '#fff', fontSize: 16, fontWeight: '800' },
   menuButton: { width: 42, height: 42, alignItems: 'center', justifyContent: 'center' },
   refreshButton: { width: 42, height: 42, alignItems: 'center', justifyContent: 'center' },
+  headerActions: { flexDirection: 'row', alignItems: 'center', marginRight: 4 },
+  notificationButton: { width: 42, height: 42, alignItems: 'center', justifyContent: 'center', position: 'relative' },
+  notificationBadge: { position: 'absolute', top: 3, right: 3, minWidth: 17, height: 17, paddingHorizontal: 3, borderRadius: 9, backgroundColor: '#D84736', alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: colors.forest },
+  notificationBadgeText: { color: '#fff', fontSize: 9, fontWeight: '900' },
 });

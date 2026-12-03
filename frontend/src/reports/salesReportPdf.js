@@ -180,9 +180,9 @@ export function buildSalesReportHtml({ logoUri, title, periodLabel, report: r, s
 
   <section class="kpis">
     <div class="kpi main"><span class="l">Total sales · ${r.salesCount}</span><span class="v">${fcfa(r.totalSales)}</span></div>
-    <div class="kpi"><span class="l">Collected</span><span class="v">${fcfa(r.cashFromSales)}</span></div>
-    <div class="kpi"><span class="l">On credit</span><span class="v">${fcfa(r.creditSales)}</span></div>
-    <div class="kpi"><span class="l">Expenses</span><span class="v">${fcfa(r.expenses)}</span></div>
+    <div class="kpi"><span class="l">Cash collected</span><span class="v">${fcfa(r.cashCollected ?? r.cashFromSales)}</span></div>
+    <div class="kpi"><span class="l">Goods received · not cash</span><span class="v">${fcfa(r.goodsReceived || 0)}</span></div>
+    <div class="kpi"><span class="l">Outstanding debt</span><span class="v">${fcfa(r.outstandingDebt)}</span></div>
   </section>
 
   <div class="split">${r.totalSales > 0 ? `<div class="p" style="flex:${Math.max(paidShare, 0.0001)}"></div><div class="c" style="flex:${Math.max(100 - paidShare, 0.0001)}"></div>` : ''}</div>
@@ -190,8 +190,9 @@ export function buildSalesReportHtml({ logoUri, title, periodLabel, report: r, s
 
   <h3>Cash flow</h3>
   <table class="flow"><tbody>
-    <tr><td>Collected from these sales</td><td class="n b">+${fcfa(r.cashFromSales)}</td></tr>
-    <tr><td>Debt recovered (old credit)</td><td class="n b">+${fcfa(r.debtRecovered)}</td></tr>
+    <tr><td>Collected from these sales · money payments</td><td class="n b">+${fcfa(r.cashFromSales)}</td></tr>
+    <tr><td>Debt recovered · money payments</td><td class="n b">+${fcfa(r.debtRecovered)}</td></tr>
+    <tr><td>Goods received as payment · not cash</td><td class="n b">${fcfa(r.goodsReceived || 0)}</td></tr>
     <tr><td>Expenses paid</td><td class="n b neg">−${fcfa(r.expenses)}</td></tr>
     <tr class="net"><td>Net cash movement</td><td class="n">${r.netCashMovement < 0 ? '−' : ''}${fcfa(Math.abs(r.netCashMovement))}</td></tr>
   </tbody></table>

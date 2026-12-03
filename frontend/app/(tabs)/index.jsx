@@ -50,16 +50,16 @@ export default function Home() {
         <Text style={s.heroLabel}>Today's sales · {r.salesCount} {r.salesCount === 1 ? 'sale' : 'sales'}</Text>
         <Money value={r.totalSales} size={40} color="#fff" style={{ marginTop: 2 }} />
         <View style={s.miniRow}>
-          <Mini label="Collected" value={r.cashFromSales} />
+          <Mini label="Cash collected" value={r.cashCollected ?? r.cashFromSales} />
+          <Mini label="Goods received" value={r.goodsReceived || 0} />
           <Mini label="On credit" value={r.creditSales} />
-          <Mini label="Debt recovered" value={r.debtRecovered} />
         </View>
       </Hero>
 
       <View style={body}>
         <View style={s.actions}>
           <Action primary icon="add-circle" label="New sale" onPress={() => router.push('/sales')} />
-          <Action icon="cash" label="Repayment" onPress={() => router.push('/customers')} />
+          <Action icon="cash" label="Settle debt" onPress={() => router.push('/settlements')} />
           <Action icon="receipt" label="Expense" onPress={() => router.push('/reports')} />
           <Action icon="cube" label="Stock" onPress={() => router.push('/stock')} />
         </View>

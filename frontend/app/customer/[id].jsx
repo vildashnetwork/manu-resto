@@ -11,6 +11,7 @@ import { colors, METHODS, METHOD_ICONS } from '../../src/theme';
 const TYPE = {
   opening: { label: 'Opening balance', icon: 'book-outline', up: true },
   credit_sale: { label: 'Credit sale', icon: 'arrow-up', up: true },
+  sale: { label: 'Paid sale', icon: 'receipt-outline', up: false },
   payment: { label: 'Repayment', icon: 'arrow-down', up: false },
   reversal: { label: 'Reversal', icon: 'return-down-back', up: false },
   adjustment: { label: 'Debt adjustment', icon: 'create-outline', up: true },
@@ -147,18 +148,28 @@ export default function CustomerDetail() {
             {rows.map((r, i) => {
               const t = TYPE[r.type] || TYPE.reversal;
               const debtUp = r.amount > 0;
+              const isPaidSale = r.type === 'sale';
+              const label = isPaidSale && r.status === 'cancelled' ? 'Cancelled sale' : t.label;
               return (
-                <View key={r.id} style={[s.item, i === rows.length - 1 && { borderBottomWidth: 0 }]}>
+                <Pressable
+                  key={r.id}
+                  onPress={() => router.push(`/customer/${id}/transaction/${r.id}`)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`View ${label} transaction`}
+                  style={[s.item, i === rows.length - 1 && { borderBottomWidth: 0 }]}
+                >
                   <IconDot name={t.icon} size={38} color={debtUp ? colors.danger : colors.ok} bg={debtUp ? colors.dangerTint : colors.okTint} />
                   <View style={{ flex: 1, marginHorizontal: 12 }}>
-                    <Text style={s.itemTitle}>{t.label}</Text>
+                    <Text style={s.itemTitle}>{label}</Text>
                     <Text style={s.itemSub} numberOfLines={2}>{fmtDateTime(r.created_at)}{r.note ? ` · ${r.note}` : ''}</Text>
                   </View>
                   <View style={{ alignItems: 'flex-end' }}>
-                    <Text style={[s.itemAmt, { color: debtUp ? colors.danger : colors.ok }]}>{debtUp ? '+' : '−'}{fcfa(Math.abs(r.amount))}</Text>
+                    <Text style={[s.itemAmt, { color: isPaidSale ? colors.ink : debtUp ? colors.danger : colors.ok }]}>
+                      {isPaidSale ? fcfa(r.transaction_amount) : `${debtUp ? '+' : '−'}${fcfa(Math.abs(r.amount))}`}
+                    </Text>
                     <Text style={s.itemSub}>Bal. {fcfa(r.balance)}</Text>
                   </View>
-                </View>
+                </Pressable>
               );
             })}
           </Card>

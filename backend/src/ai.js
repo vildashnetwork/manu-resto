@@ -1,0 +1,400 @@
+import {
+  Customer,
+  CustomerActivity,
+  Expense,
+  Ledger,
+  Notification,
+  Payment,
+  Product,
+  Sale,
+  StockMovement,
+} from './models.js';
+
+const DAY = 24 * 60 * 60 * 1000;
+const TIME_ZONE = 'Africa/Douala';
+
+const periodSchema = {
+  type: 'string',
+  enum: ['today', 'yesterday', '7_days', '30_days', 'all'],
+};
+
+export const AI_TOOLS = [
+  {
+    type: 'function',
+    function: {
+      name: 'get_business_summary',
+      description: 'Get accurate business totals for a date period, including sales, cash, goods payments, expenses, current debt, and stock alerts.',
+      parameters: { type: 'object', properties: { period: periodSchema }, required: ['period'], additionalProperties: false },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'search_customers',
+      description: 'Search customer names, phone numbers, or customer codes and return their current balances.',
+      parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'], additionalProperties: false },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'get_customer_history',
+      description: 'Get a customer account, sales, payments, settlements, and debt ledger. Search by customer name, phone, or code.',
+      parameters: { type: 'object', properties: { customer: { type: 'string' } }, required: ['customer'], additionalProperties: false },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'search_products',
+      description: 'Search active products and return selling price, cost, stock tracking, and available stock.',
+      parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'], additionalProperties: false },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'get_sales',
+      description: 'List sales with line items and payment methods for a period. Optionally filter by customer or product name.',
+      parameters: {
+        type: 'object',
+        properties: {
+          period: periodSchema,
+          limit: { type: 'integer', minimum: 1, maximum: 100 },
+          customer: { type: 'string' },
+          product: { type: 'string' },
+        },
+        required: ['period'],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'get_expenses',
+      description: 'List business expenses and payment methods for a period.',
+      parameters: {
+        type: 'object',
+        properties: { period: periodSchema, limit: { type: 'integer', minimum: 1, maximum: 100 } },
+        required: ['period'],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'get_stock_movements',
+      description: 'List incoming and outgoing stock changes, including exchanges and goods accepted as debt payment.',
+      parameters: {
+        type: 'object',
+        properties: {
+          period: periodSchema,
+          limit: { type: 'integer', minimum: 1, maximum: 100 },
+          product: { type: 'string' },
+        },
+        required: ['period'],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'get_recent_email_notifications',
+      description: 'List recent notification emails and their delivery status.',
+      parameters: {
+        type: 'object',
+        properties: { limit: { type: 'integer', minimum: 1, maximum: 50 } },
+        required: [],
+        additionalProperties: false,
+      },
+    },
+  },
+];
+
+function localDayStart(timestamp) {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: TIME_ZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date(timestamp));
+  const part = (type) => Number(parts.find((item) => item.type === type)?.value);
+  return Date.UTC(part('year'), part('month') - 1, part('day')) - (60 * 60 * 1000);
+}
+
+export function resolvePeriod(period, timestamp = Date.now()) {
+  const today = localDayStart(timestamp);
+  if (period === 'all') return { from: 0, to: timestamp };
+  if (period === 'today') return { from: today, to: timestamp };
+  if (period === 'yesterday') return { from: today - DAY, to: today - 1 };
+  if (period === '7_days') return { from: today - (6 * DAY), to: timestamp };
+  if (period === '30_days') return { from: today - (29 * DAY), to: timestamp };
+  throw new Error('Choose a supported date period.');
+}
+
+function searchRegex(query) {
+  const value = typeof query === 'string' ? query.trim().slice(0, 100) : '';
+  if (!value) throw new Error('Enter a search term.');
+  return new RegExp(value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+}
+
+function boundedLimit(value, fallback = 30, maximum = 100) {
+  return Number.isSafeInteger(value) ? Math.min(maximum, Math.max(1, value)) : fallback;
+}
+
+async function businessSummary(period) {
+  const { from, to } = resolvePeriod(period);
+  const created_at = { $gte: from, $lte: to };
+  const [sales, payments, expenses, customers, products] = await Promise.all([
+    Sale.find({ created_at, status: 'completed' }).select('total credit_amount').lean(),
+    Payment.find({ created_at, status: 'ok' }).select('kind method amount').lean(),
+    Expense.find({ created_at }).select('category amount method').lean(),
+    Customer.find({ active: true }).select('name balance').lean(),
+    Product.find({ active: true, tracked: true }).select('name category stock lowStockThreshold').lean(),
+  ]);
+  const goodsMethod = 'Payment by Goods (Stock Exchange)';
+  const moneyPayments = payments.filter((payment) => payment.method !== goodsMethod);
+  const cashCollected = payments.filter((payment) => payment.method === 'Cash').reduce((sum, payment) => sum + payment.amount, 0);
+  const goodsReceived = payments.filter((payment) => payment.method === goodsMethod).reduce((sum, payment) => sum + payment.amount, 0);
+  const cashExpenses = expenses.filter((expense) => expense.method === 'Cash').reduce((sum, expense) => sum + expense.amount, 0);
+  const currentDebt = customers.reduce((sum, customer) => sum + Math.max(0, customer.balance), 0);
+  return {
+    period,
+    timezone: TIME_ZONE,
+    salesCount: sales.length,
+    totalSales: sales.reduce((sum, sale) => sum + sale.total, 0),
+    creditSales: sales.reduce((sum, sale) => sum + sale.credit_amount, 0),
+    cashCollected,
+    moneyPaymentsReceived: moneyPayments.reduce((sum, payment) => sum + payment.amount, 0),
+    goodsReceivedAsPayment: goodsReceived,
+    moneyDebtRecovered: payments.filter((payment) => payment.kind === 'repayment' && payment.method !== goodsMethod)
+      .reduce((sum, payment) => sum + payment.amount, 0),
+    expenses: expenses.reduce((sum, expense) => sum + expense.amount, 0),
+    cashExpenses,
+    expectedCashMovement: cashCollected - cashExpenses,
+    outstandingDebtNow: currentDebt,
+    customersOwing: customers.filter((customer) => customer.balance > 0).length,
+    trackedStockUnits: products.reduce((sum, product) => sum + product.stock, 0),
+    lowStockProducts: products.filter((product) => product.lowStockThreshold > 0 && product.stock <= product.lowStockThreshold)
+      .map((product) => ({ name: product.name, stock: product.stock, threshold: product.lowStockThreshold })),
+  };
+}
+
+async function customerHistory(query) {
+  const regex = searchRegex(query);
+  const customers = await Customer.find({
+    active: true,
+    $or: [{ name: regex }, { phone: regex }, { code: regex }],
+  }).select('name phone code balance creditLimit notes').sort({ name: 1 }).limit(10).lean();
+  if (customers.length === 0) return { matches: [] };
+  if (customers.length > 1) return { matches: customers.map((customer) => ({ id: String(customer._id), ...customer })) };
+
+  const customer = customers[0];
+  const [sales, payments, ledger, activities] = await Promise.all([
+    Sale.find({ customerId: customer._id }).sort({ created_at: -1 }).limit(50).lean(),
+    Payment.find({ customerId: customer._id }).sort({ created_at: -1 }).limit(100).lean(),
+    Ledger.find({ customerId: customer._id }).sort({ created_at: -1 }).limit(100).lean(),
+    CustomerActivity.find({ customerId: customer._id, type: 'goods_settlement' }).sort({ created_at: -1 }).limit(50).lean(),
+  ]);
+  return {
+    customer: { id: String(customer._id), name: customer.name, phone: customer.phone, code: customer.code, balance: customer.balance, creditLimit: customer.creditLimit, notes: customer.notes },
+    sales: sales.map((sale) => ({
+      receipt: sale.receipt_no,
+      date: sale.created_at,
+      status: sale.status,
+      total: sale.total,
+      paid: sale.paid_amount,
+      outstandingFromSale: sale.credit_amount,
+      items: sale.items.map((item) => ({ product: item.product_name, quantity: item.qty, unitPrice: item.unit_price, total: item.line_total })),
+    })),
+    payments: payments.map((payment) => ({ kind: payment.kind, method: payment.method, amount: payment.amount, date: payment.created_at, status: payment.status })),
+    debtLedger: ledger.map((entry) => ({ type: entry.type, amount: entry.amount, note: entry.note, date: entry.created_at })),
+    goodsSettlements: activities.map((activity) => ({
+      date: activity.created_at,
+      cash: activity.cashAmount,
+      goodsValue: activity.goodsValue,
+      amountApplied: activity.amountApplied,
+      goods: activity.incomingItems.map((item) => ({ product: item.product_name, quantity: item.qty, value: item.line_total })),
+    })),
+  };
+}
+
+export async function runBusinessTool(name, args = {}) {
+  if (name === 'get_business_summary') return businessSummary(args.period);
+  if (name === 'search_customers') {
+    const regex = searchRegex(args.query);
+    const customers = await Customer.find({
+      active: true,
+      $or: [{ name: regex }, { phone: regex }, { code: regex }],
+    }).select('name phone code balance creditLimit').sort({ name: 1 }).limit(30).lean();
+    return customers.map((customer) => ({
+      id: String(customer._id), name: customer.name, phone: customer.phone, code: customer.code,
+      balance: customer.balance, creditLimit: customer.creditLimit,
+    }));
+  }
+  if (name === 'get_customer_history') return customerHistory(args.customer);
+  if (name === 'search_products') {
+    const regex = searchRegex(args.query);
+    const products = await Product.find({ active: true, name: regex }).sort({ name: 1 }).limit(50).lean();
+    return products.map((product) => ({
+      id: String(product._id), name: product.name, category: product.category, unit: product.unit,
+      price: product.price, cost: product.cost, tracked: product.tracked, stock: product.stock,
+      lowStockThreshold: product.lowStockThreshold, barcode: product.barcode,
+    }));
+  }
+  if (name === 'get_sales') {
+    const { from, to } = resolvePeriod(args.period);
+    const filter = { created_at: { $gte: from, $lte: to } };
+    if (args.customer) filter.customer_name = searchRegex(args.customer);
+    if (args.product) filter['items.product_name'] = searchRegex(args.product);
+    const sales = await Sale.find(filter).sort({ created_at: -1 }).limit(boundedLimit(args.limit)).lean();
+    const saleIds = sales.map((sale) => sale._id);
+    const payments = await Payment.find({ saleId: { $in: saleIds }, status: 'ok' }).select('saleId method amount').lean();
+    const paymentsBySale = new Map();
+    for (const payment of payments) {
+      const key = String(payment.saleId);
+      paymentsBySale.set(key, [...(paymentsBySale.get(key) || []), { method: payment.method, amount: payment.amount }]);
+    }
+    return sales.map((sale) => ({
+      receipt: sale.receipt_no,
+      customer: sale.customer_name,
+      date: sale.created_at,
+      status: sale.status,
+      total: sale.total,
+      paid: sale.paid_amount,
+      outstanding: sale.credit_amount,
+      items: sale.items.map((item) => ({ product: item.product_name, quantity: item.qty, unitPrice: item.unit_price, total: item.line_total })),
+      paymentMethods: paymentsBySale.get(String(sale._id)) || [],
+    }));
+  }
+  if (name === 'get_expenses') {
+    const { from, to } = resolvePeriod(args.period);
+    const expenses = await Expense.find({ created_at: { $gte: from, $lte: to } }).sort({ created_at: -1 }).limit(boundedLimit(args.limit)).lean();
+    return expenses.map((expense) => ({ category: expense.category, amount: expense.amount, method: expense.method, note: expense.note, date: expense.created_at }));
+  }
+  if (name === 'get_stock_movements') {
+    const { from, to } = resolvePeriod(args.period);
+    const filter = { created_at: { $gte: from, $lte: to } };
+    if (args.product) {
+      const regex = searchRegex(args.product);
+      const products = await Product.find({ name: regex }).select('_id').lean();
+      filter.productId = { $in: products.map((product) => product._id) };
+    }
+    const movements = await StockMovement.find(filter).sort({ created_at: -1 }).limit(boundedLimit(args.limit))
+      .populate('productId', 'name unit').lean();
+    return movements.map((movement) => ({
+      product: movement.productId?.name || 'Deleted product',
+      unit: movement.productId?.unit || 'unit',
+      type: movement.type,
+      quantity: movement.qty,
+      note: movement.note,
+      date: movement.created_at,
+    }));
+  }
+  if (name === 'get_recent_email_notifications') {
+    const notifications = await Notification.find().sort({ created_at: -1 }).limit(boundedLimit(args.limit, 20, 50))
+      .select('type subject message recipient status created_at').lean();
+    return notifications;
+  }
+  throw new Error(`Unsupported ManuAI data tool: ${name}`);
+}
+
+export async function askManuAI(messages) {
+  const apiKey = process.env.OPENROUTER_API_KEY;
+  const model = process.env.OPENROUTER_MODEL;
+  if (!apiKey || !model) {
+    const error = new Error('ManuAI is not configured. Set OPENROUTER_API_KEY and OPENROUTER_MODEL on the backend.');
+    error.status = 503;
+    throw error;
+  }
+
+  const context = [...messages];
+  const usedTools = new Set();
+  const systemPrompt = `You are ManuAI, the friendly and practical business assistant for Manu's Resto. Answer in the user's language. Use the database tools for questions about this business; never invent business figures. Explain calculations in FCFA and distinguish sales revenue, actual cash received, other money payments, goods accepted as payment, and outstanding debt. Goods received to settle existing debt are stock, not cash sales. For advice, clearly separate observed data from your recommendation. If a customer search has multiple matches, ask which customer. Do not claim to change records; your tools are read-only. Keep private customer details limited to what is needed to answer the user's question. The business timezone is ${TIME_ZONE}.`;
+  context.unshift({ role: 'system', content: systemPrompt });
+
+  for (let turn = 0; turn < 6; turn += 1) {
+    let response;
+    try {
+      response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+          'X-Title': "Manu's Resto Manager",
+          ...(process.env.OPENROUTER_SITE_URL ? { 'HTTP-Referer': process.env.OPENROUTER_SITE_URL } : {}),
+        },
+        body: JSON.stringify({
+          model,
+          messages: context,
+          tools: AI_TOOLS,
+          tool_choice: 'auto',
+          temperature: 0.35,
+          max_tokens: 1400,
+        }),
+        signal: AbortSignal.timeout(45_000),
+      });
+    } catch (cause) {
+      const error = new Error('ManuAI could not reach OpenRouter. Please try again.');
+      error.status = 502;
+      error.cause = cause;
+      throw error;
+    }
+    if (!response.ok) {
+      const error = new Error(response.status === 429
+        ? 'ManuAI is busy right now. Please try again shortly.'
+        : 'OpenRouter could not complete this response. Check the backend model configuration and try again.');
+      error.status = response.status === 429 ? 429 : 502;
+      throw error;
+    }
+    const payload = await response.json();
+    const assistant = payload.choices?.[0]?.message;
+    if (!assistant) {
+      const error = new Error('OpenRouter returned an empty response.');
+      error.status = 502;
+      throw error;
+    }
+    const calls = assistant.tool_calls || [];
+    if (!calls.length) {
+      const content = typeof assistant.content === 'string' ? assistant.content.trim() : '';
+      if (!content) {
+        const error = new Error('ManuAI returned an empty answer. Please rephrase your question.');
+        error.status = 502;
+        throw error;
+      }
+      return { content, sources: [...usedTools] };
+    }
+
+    context.push(assistant);
+    for (const call of calls.slice(0, 5)) {
+      const name = call.function?.name;
+      let args = {};
+      try {
+        args = JSON.parse(call.function?.arguments || '{}');
+      } catch {
+        args = {};
+      }
+      let result;
+      try {
+        result = await runBusinessTool(name, args);
+      } catch (error) {
+        result = { error: error.message || 'The requested data could not be loaded.' };
+      }
+      usedTools.add(name);
+      context.push({
+        role: 'tool',
+        tool_call_id: call.id,
+        name,
+        content: JSON.stringify(result).slice(0, 24000),
+      });
+    }
+  }
+
+  const error = new Error('ManuAI needed too many data lookups to answer. Please narrow the question and try again.');
+  error.status = 502;
+  throw error;
+}
+

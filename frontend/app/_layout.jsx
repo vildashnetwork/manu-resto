@@ -4,7 +4,7 @@ import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import * as LocalAuthentication from 'expo-local-authentication';
 import { Btn } from '../src/components/ui';
-import { AppDrawer, DrawerContext, HeaderBrandTitle, MenuButton, RefreshButton, RefreshProvider } from '../src/components/AppNavigation';
+import { AppDrawer, DrawerContext, HeaderActions, HeaderBrandTitle, MenuButton, NotificationProvider, RefreshProvider } from '../src/components/AppNavigation';
 import { configurePushNotifications, syncExistingPushToken } from '../src/api/pushNotifications';
 import { colors } from '../src/theme';
 
@@ -65,40 +65,82 @@ export default function RootLayout() {
   return (
     <>
       <StatusBar style="light" />
-      <RefreshProvider>
-        <DrawerContext.Provider value={() => setDrawerOpen(true)}>
-          <Stack
-            screenOptions={{
-              headerStyle: { backgroundColor: colors.forest },
-              headerTintColor: '#fff',
-              headerTitleStyle: { fontWeight: '700' },
-              contentStyle: { backgroundColor: colors.cream },
-            }}
-          >
-            <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-            <Stack.Screen
-              name="customer/[id]"
-              options={{
-                headerTitle: () => <HeaderBrandTitle />,
-                headerTitleAlign: 'left',
-                headerLeft: () => <MenuButton onPress={() => setDrawerOpen(true)} />,
-                headerRight: () => <RefreshButton />,
+      <NotificationProvider>
+        <RefreshProvider>
+          <DrawerContext.Provider value={() => setDrawerOpen(true)}>
+            <Stack
+              screenOptions={{
+                headerStyle: { backgroundColor: colors.forest },
+                headerTintColor: '#fff',
+                headerTitleStyle: { fontWeight: '700' },
+                contentStyle: { backgroundColor: colors.cream },
               }}
-            />
-            <Stack.Screen
-              name="settings"
-              options={{
-                title: 'Settings',
-                headerTitle: () => <HeaderBrandTitle />,
-                headerTitleAlign: 'left',
-                headerLeft: () => <MenuButton onPress={() => setDrawerOpen(true)} />,
-                headerRight: () => <RefreshButton />,
-              }}
-            />
-          </Stack>
-          <AppDrawer visible={drawerOpen} onClose={() => setDrawerOpen(false)} />
-        </DrawerContext.Provider>
-      </RefreshProvider>
+            >
+              <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+              <Stack.Screen
+                name="settlements"
+                options={{
+                  title: 'Settlements & exchanges',
+                  headerTitle: () => <HeaderBrandTitle />,
+                  headerTitleAlign: 'left',
+                  headerLeft: () => <MenuButton onPress={() => setDrawerOpen(true)} />,
+                  headerRight: () => <HeaderActions />,
+                }}
+              />
+              <Stack.Screen
+                name="customer/[id]"
+                options={{
+                  headerTitle: () => <HeaderBrandTitle />,
+                  headerTitleAlign: 'left',
+                  headerLeft: () => <MenuButton onPress={() => setDrawerOpen(true)} />,
+                  headerRight: () => <HeaderActions />,
+                }}
+              />
+              <Stack.Screen
+                name="customer/[id]/transaction/[transactionId]"
+                options={{
+                  title: 'Customer transaction',
+                  headerTitle: () => <HeaderBrandTitle />,
+                  headerTitleAlign: 'left',
+                  headerLeft: () => <MenuButton onPress={() => setDrawerOpen(true)} />,
+                  headerRight: () => <HeaderActions />,
+                }}
+              />
+              <Stack.Screen
+                name="settings"
+                options={{
+                  title: 'Settings',
+                  headerTitle: () => <HeaderBrandTitle />,
+                  headerTitleAlign: 'left',
+                  headerLeft: () => <MenuButton onPress={() => setDrawerOpen(true)} />,
+                  headerRight: () => <HeaderActions />,
+                }}
+              />
+              <Stack.Screen
+                name="manuai"
+                options={{
+                  title: 'ManuAI',
+                  headerTitle: () => <HeaderBrandTitle />,
+                  headerTitleAlign: 'left',
+                  headerLeft: () => <MenuButton onPress={() => setDrawerOpen(true)} />,
+                  headerRight: () => <HeaderActions />,
+                }}
+              />
+              <Stack.Screen
+                name="notifications"
+                options={{
+                  title: 'Notifications',
+                  headerTitle: () => <HeaderBrandTitle />,
+                  headerTitleAlign: 'left',
+                  headerLeft: () => <MenuButton onPress={() => setDrawerOpen(true)} />,
+                  headerRight: () => <HeaderActions />,
+                }}
+              />
+            </Stack>
+            <AppDrawer visible={drawerOpen} onClose={() => setDrawerOpen(false)} />
+          </DrawerContext.Provider>
+        </RefreshProvider>
+      </NotificationProvider>
       {locked && Platform.OS !== 'web' && (
         <View style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: colors.forest, justifyContent: 'center', padding: 28 }}>
           <Image

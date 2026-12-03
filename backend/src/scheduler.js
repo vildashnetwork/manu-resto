@@ -247,7 +247,7 @@ export async function sendDailySummaryNotification(now = new Date()) {
       .select('total paid_amount credit_amount')
       .lean(),
     Payment.find({ created_at: { $gte: today.from, $lt: today.end }, status: 'ok' })
-      .select('kind amount')
+      .select('kind method amount')
       .lean(),
     Expense.find({ created_at: { $gte: today.from, $lt: today.end } })
       .select('category amount')
@@ -259,11 +259,18 @@ export async function sendDailySummaryNotification(now = new Date()) {
   ]);
 
   const saleTotal = sales.reduce((sum, sale) => sum + sale.total, 0);
+  const goodsMethod = 'Payment by Goods (Stock Exchange)';
   const cashCollected = payments
-    .filter((payment) => payment.kind === 'sale')
+    .filter((payment) => payment.method === 'Cash')
+    .reduce((sum, payment) => sum + payment.amount, 0);
+  const salesMoneyReceived = payments
+    .filter((payment) => payment.kind === 'sale' && payment.method !== goodsMethod)
+    .reduce((sum, payment) => sum + payment.amount, 0);
+  const goodsReceived = payments
+    .filter((payment) => payment.method === goodsMethod)
     .reduce((sum, payment) => sum + payment.amount, 0);
   const debtRecovered = payments
-    .filter((payment) => payment.kind === 'repayment')
+    .filter((payment) => payment.kind === 'repayment' && payment.method !== goodsMethod)
     .reduce((sum, payment) => sum + payment.amount, 0);
   const expenseTotal = expenses.reduce((sum, expense) => sum + expense.amount, 0);
   const debtors = customers
@@ -287,8 +294,10 @@ export async function sendDailySummaryNotification(now = new Date()) {
     `Today's sales: ${formatAmount(saleTotal)}`,
     `Sales this week: ${formatAmount(weekSales)}`,
     `Sales this month: ${formatAmount(monthSales)}`,
-    `Collected from sales today: ${formatAmount(cashCollected)}`,
+    `Actual cash collected today: ${formatAmount(cashCollected)}`,
+    `Money received from sales by all payment methods: ${formatAmount(salesMoneyReceived)}`,
     `Customer debt repaid today: ${formatAmount(debtRecovered)}`,
+    `Goods received as debt payment (not cash): ${formatAmount(goodsReceived)}`,
     `Expenses today: ${formatAmount(expenseTotal)}`,
     '',
     `Outstanding customer debt: ${formatAmount(outstandingDebt)} across ${debtors.length} customers`,

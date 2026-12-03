@@ -8,9 +8,10 @@ Express and MongoDB backend for the Expo frontend in `../frontend`.
 2. Keep the existing `backend/.env` and set `MONGOURI` to the MongoDB connection string.
 3. Set `CORS_ORIGIN` to the frontend origin(s), comma-separated. Expo development commonly uses `http://localhost:8081`.
 4. Set `BREVO_API_KEY` to a Brevo API key and `BREVO_SENDER_EMAIL` to a sender verified in Brevo.
-5. Set `NOTIFICATION_TIME_ZONE` to an IANA time zone (default `Africa/Douala`).
-6. Start the server with `npm run dev` (or `npm start`).
-7. Check `http://localhost:3000/api/health`.
+5. To enable ManuAI, set `OPENROUTER_API_KEY` and `OPENROUTER_MODEL` in the backend environment. Never put the OpenRouter key in the frontend or commit it.
+6. Set `NOTIFICATION_TIME_ZONE` to an IANA time zone (default `Africa/Douala`).
+7. Start the server with `npm run dev` (or `npm start`).
+8. Check `http://localhost:3000/api/health`.
 
 The frontend currently uses `https://manu-ltx7.onrender.com/api`. For local development set `EXPO_PUBLIC_API_URL=http://localhost:3000/api` in the frontend environment.
 
@@ -43,20 +44,26 @@ The uploader uses `API_BASE_URL` or defaults to `https://manu-ltx7.onrender.com/
 - `GET /api/health`
 - `GET|POST /api/products`, `PUT /api/products/:id` (including optional `barcode`)
 - `POST /api/stock/movements`
-- `GET|POST /api/customers`, `GET /api/customers/:id`, `GET /api/customers/:id/statement`
+- `GET /api/stock/movements`, `POST /api/stock/exchanges`
+- `GET|POST /api/customers`, `GET /api/customers/:id`, `GET /api/customers/:id/statement`, `GET /api/customers/:id/transactions/:entryId`
 - `POST /api/payments/repayments`
+- `POST /api/payments/goods-settlements`
 - `POST|GET /api/sales`, `POST /api/sales/:id/cancel`, `PUT /api/sales/:id/payment`
 - `POST /api/expenses`
 - `GET|PUT /api/settings` (admin notification email and notification preferences)
 - `POST|DELETE /api/settings/push-token` (register or remove an Expo device token)
 - `POST /api/settings/test-email` (sends a test email to the saved admin recipient; one-minute cooldown)
+- `GET /api/notifications`, `GET /api/notifications/unread-count`, `PATCH /api/notifications/:id/read`, `POST /api/notifications/read-all`
+- `GET|POST /api/ai/threads`, `GET|DELETE /api/ai/threads/:id`, `POST /api/ai/threads/:id/messages`
 - `GET /api/reports`
 
-Sale and repayment writes use MongoDB transactions. Use a MongoDB replica set or Atlas deployment that supports transactions. Product images are uploaded by the frontend to Cloudinary; this API stores the secure image URL, not the image file.
+Sale, repayment, goods-settlement, and stock-exchange writes use MongoDB transactions. Use a MongoDB replica set or Atlas deployment that supports transactions. Product images are uploaded by the frontend to Cloudinary; this API stores the secure image URL, not the image file.
 
-Notification preferences and registered Expo push tokens are stored in the MongoDB `settings` collection. When enabled, Brevo continues to send a business summary every hour, at the top of each hour, in `NOTIFICATION_TIME_ZONE`. Event-based sale, stock, customer repayment, expense, low-stock, debt-increase, and out-of-stock alerts are sent after their corresponding actions succeed. The backend also sends one combined Expo push reminder every 10 minutes while customer debt, low/out-of-stock, or at least one local calendar day without a recorded sale remains active. Push delivery is subject to Expo, network, and device power-management availability; it is not an exact-time guarantee. Configure Brevo only with backend environment variables; never put the API key in the frontend.
+Notification preferences and registered Expo push tokens are stored in the MongoDB `settings` collection. Email sends and failures are recorded in the notifications collection for the app's notification screen. When enabled, Brevo sends a business summary every hour, at the top of each hour, in `NOTIFICATION_TIME_ZONE`. Event-based sale, stock, customer repayment, expense, low-stock, debt-increase, and out-of-stock alerts are sent after their corresponding actions succeed. The backend also sends one combined Expo push reminder every 10 minutes while customer debt, low/out-of-stock, or at least one local calendar day without a recorded sale remains active. Push delivery is subject to Expo, network, and device power-management availability; it is not an exact-time guarantee. Configure Brevo only with backend environment variables; never put the API key in the frontend.
 
-For Android push, configure an FCM v1 service-account credential for the Expo/EAS project with `eas credentials --platform android`; keep the credential outside the repository. On Render, add `BREVO_API_KEY`, `BREVO_SENDER_EMAIL` (verified in Brevo), and `NOTIFICATION_TIME_ZONE` in the service environment, then deploy the backend. Keep the API process running for scheduled reminders; a sleeping or stopped service cannot send them on schedule. In the app Settings screen, enable app push on each device and save the alert preferences. Save the recipient email and use **Send test email** to verify email delivery. Check backend and EAS logs if push or email delivery fails. The scheduler runs in the API process, so keep a single API instance/process to avoid duplicate scheduled summaries and urgent reminders.
+ManuAI saves chat threads and messages in MongoDB. Its OpenRouter integration uses read-only, bounded data tools for sales, customer history, products, expenses, stock movements, notification delivery, and business summaries. Configure `OPENROUTER_API_KEY` and `OPENROUTER_MODEL` on the backend host. The database records shared across business data and chat history are not currently separated by authenticated user.
+
+For Android push, configure an FCM v1 service-account credential for the Expo/EAS project with `eas credentials --platform android`; keep the credential outside the repository. On Render, add `BREVO_API_KEY`, `BREVO_SENDER_EMAIL` (verified in Brevo), `OPENROUTER_API_KEY`, `OPENROUTER_MODEL`, and `NOTIFICATION_TIME_ZONE` in the service environment, then deploy the backend. Keep the API process running for scheduled reminders; a sleeping or stopped service cannot send them on schedule. In the app Settings screen, enable app push on each device and save the alert preferences. Save the recipient email and use **Send test email** to verify email delivery. Check backend and EAS logs if push or email delivery fails. The scheduler runs in the API process, so keep a single API instance/process to avoid duplicate scheduled summaries and urgent reminders.
 
 Sales accept an optional per-line `unitPrice` and a `customerName` for named walk-in receipts. Payment adjustments reverse the prior sale-payment entries and record the corrected payment in a transaction, updating the customer ledger and balance when credit changes. Deploy backend changes before using barcode fields, discounted sale prices, or payment adjustments with the hosted API.
 

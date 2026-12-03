@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { renderNotificationEmail } from '../src/email.js';
+import { notifyAdmin, renderNotificationEmail } from '../src/email.js';
+import { Notification, Setting } from '../src/models.js';
 
 test('notification emails use the Manu Resto brand and chosen alert theme', () => {
   const html = renderNotificationEmail({
@@ -27,4 +28,48 @@ test('notification email content safely formats summary rows and bullet lists', 
   assert.match(html, /Customers owing<\/h3>/);
   assert.match(html, /A &lt;Customer&gt;/);
   assert.match(html, /<ul /);
+});
+
+test('notification emails send to every configured recipient and update history', async () => {
+  const originals = {
+    findById: Setting.findById,
+    create: Notification.create,
+    updateOne: Notification.updateOne,
+    fetch: globalThis.fetch,
+    apiKey: process.env.BREVO_API_KEY,
+    senderEmail: process.env.BREVO_SENDER_EMAIL,
+  };
+  let sentEmail;
+  let historyUpdate;
+
+  Setting.findById = () => ({
+    lean: async () => ({ adminEmail: 'admin@example.com', notifications: {}, expoPushTokens: [] }),
+  });
+  Notification.create = async () => ({ _id: 'notification-id' });
+  Notification.updateOne = async (...args) => { historyUpdate = args; };
+  process.env.BREVO_API_KEY = 'test-key';
+  process.env.BREVO_SENDER_EMAIL = 'sender@example.com';
+  globalThis.fetch = async (_url, options) => {
+    sentEmail = JSON.parse(options.body);
+    return new Response('', { status: 201 });
+  };
+
+  try {
+    assert.equal(await notifyAdmin('test', 'Test subject', 'Test message'), true);
+    assert.deepEqual(
+      sentEmail.to.map(({ email }) => email),
+      ['admin@example.com', 'manuslegacy@gmail.com', 'vildashnetwork02@gmail.com'],
+    );
+    assert.equal(historyUpdate[0]._id, 'notification-id');
+    assert.equal(historyUpdate[1].$set.status, 'sent');
+  } finally {
+    Setting.findById = originals.findById;
+    Notification.create = originals.create;
+    Notification.updateOne = originals.updateOne;
+    globalThis.fetch = originals.fetch;
+    if (originals.apiKey === undefined) delete process.env.BREVO_API_KEY;
+    else process.env.BREVO_API_KEY = originals.apiKey;
+    if (originals.senderEmail === undefined) delete process.env.BREVO_SENDER_EMAIL;
+    else process.env.BREVO_SENDER_EMAIL = originals.senderEmail;
+  }
 });

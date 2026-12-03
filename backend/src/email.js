@@ -122,26 +122,7 @@ async function sendEmail({ recipient, subject, message, type }) {
   const updateHistory = async (updates) => {
     if (!notification) return;
     try {
-<<<<<<< HEAD
       await Notification.updateOne({ _id: notification._id }, { $set: updates });
-=======
-      response = await fetch(BREVO_URL, {
-        method: 'POST',
-        headers: {
-          accept: 'application/json',
-          'api-key': apiKey,
-          'content-type': 'application/json',
-        },
-        body: JSON.stringify({
-          sender: { name: "Manu's Resto Manager", email: senderEmail },
-          to: recipients.map((email) => ({ email })),
-          subject,
-          textContent: message,
-          htmlContent: renderNotificationEmail({ subject, message, type }),
-        }),
-        signal: AbortSignal.timeout(15_000),
-      });
->>>>>>> d5565773318c9ed88f65d686be43bf80b45d00d5
     } catch (error) {
       console.error('Could not update the email notification history record:', error.message || error);
     }
@@ -160,7 +141,7 @@ async function sendEmail({ recipient, subject, message, type }) {
           },
           body: JSON.stringify({
             sender: { name: "Manu's Resto Manager", email: senderEmail },
-            to: [{ email: recipient }],
+            to: recipients.map((email) => ({ email })),
             subject,
             textContent: message,
             htmlContent: renderNotificationEmail({ subject, message, type }),

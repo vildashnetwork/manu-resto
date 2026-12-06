@@ -264,7 +264,12 @@ router.post('/ai/threads', asyncRoute(async (req, res) => {
   const providerId = typeof req.body.provider === 'string' ? req.body.provider : 'openrouter';
   const provider = getAIProviders().find((item) => item.id === providerId);
   if (!provider) throw httpError(400, 'Choose OpenRouter, Deploy, Google AI, or AI/ML API.');
-  if (!provider.configured) throw httpError(503, `${provider.name} is not configured. Add ${provider.id === 'google' ? 'GOOGLE_AI_API_KEY' : `${provider.name.toUpperCase()}_API_KEY`} to the backend environment.`);
+  if (!provider.configured) {
+    const keyName = provider.id === 'google' ? 'GOOGLE_AI_API_KEY'
+      : provider.id === 'aimlapi' ? 'AIMLAPI_API_KEY'
+        : `${provider.name.toUpperCase()}_API_KEY`;
+    throw httpError(503, `${provider.name} is not configured. Add ${keyName} to the backend environment.`);
+  }
   const [thread] = await AIThread.create([{ title: 'New chat', preview: '', provider: providerId }]);
   res.status(201).json({ thread: { ...thread.toObject(), id: String(thread._id) } });
 }));

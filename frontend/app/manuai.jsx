@@ -54,6 +54,7 @@ const STARTERS = [
 const PROVIDER_NAMES = {
   openrouter: 'OpenRouter',
   deploy: 'Deploy',
+  aimlapi: 'AI/ML API',
   groq: 'Previous provider',
   google: 'Google AI',
 };
@@ -457,7 +458,7 @@ export default function ManuAI() {
             </Pressable>
           </View>
           <View style={s.providerPickerHeader}>
-            <Text style={s.providerPickerLabel}>MANUAI TRAINER</Text>
+            <Text style={s.providerPickerLabel}>MANUAI TRAINERS</Text>
             <Text style={s.providerPickerHint}>{currentProvider ? currentProvider.model : 'Choose an enabled provider'}</Text>
           </View>
           {providersError ? (

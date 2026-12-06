@@ -38,6 +38,14 @@ const PROVIDERS = {
     defaultModel: 'gemini-4-hydrogen',
     endpoint: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
   },
+  aimlapi: {
+    id: 'aimlapi',
+    name: 'AI/ML API',
+    apiKeyEnv: 'AIMLAPI_API_KEY',
+    modelEnv: 'AIMLAPI_MODEL',
+    defaultModel: 'alibaba/qwen3.7-max',
+    endpoint: 'https://api.aimlapi.com/v1/chat/completions',
+  },
 };
 
 export function getAIProviders() {
@@ -52,7 +60,7 @@ export function getAIProviders() {
 function providerConfig(providerId) {
   const provider = PROVIDERS[providerId];
   if (!provider) {
-    const error = new Error('Choose OpenRouter, Deploy, or Google AI.');
+    const error = new Error('Choose OpenRouter, Deploy, Google AI, or AI/ML API.');
     error.status = 400;
     error.expose = true;
     throw error;

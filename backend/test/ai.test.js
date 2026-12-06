@@ -81,12 +81,14 @@ test('ManuAI lists only provider configuration status and routes calls to each c
       'OPENROUTER_API_KEY', 'OPENROUTER_MODEL', 'OPENROUTER_SITE_URL',
       'DEPLOY_API_KEY', 'DEPLOY_MODEL',
       'GOOGLE_AI_API_KEY', 'GOOGLE_AI_MODEL',
+      'AIMLAPI_API_KEY', 'AIMLAPI_MODEL',
     ].map((key) => [key, process.env[key]])),
   };
   const expected = [
     { id: 'openrouter', key: 'OPENROUTER_API_KEY', modelKey: 'OPENROUTER_MODEL', model: 'test/openrouter-model', url: 'https://openrouter.ai/api/v1/chat/completions' },
     { id: 'deploy', key: 'DEPLOY_API_KEY', modelKey: 'DEPLOY_MODEL', model: 'test/deploy-model', url: 'https://api.deploy.com/api/v1/chat/completions' },
     { id: 'google', key: 'GOOGLE_AI_API_KEY', modelKey: 'GOOGLE_AI_MODEL', model: 'test/google-model', url: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions' },
+    { id: 'aimlapi', key: 'AIMLAPI_API_KEY', modelKey: 'AIMLAPI_MODEL', model: 'test/aimlapi-model', url: 'https://api.aimlapi.com/v1/chat/completions' },
   ];
   const calls = [];
   for (const [index, provider] of expected.entries()) {
@@ -107,6 +109,7 @@ test('ManuAI lists only provider configuration status and routes calls to each c
       ['openrouter', true, expected[0].model],
       ['deploy', true, expected[1].model],
       ['google', true, expected[2].model],
+      ['aimlapi', true, expected[3].model],
     ]);
     assert.ok(!JSON.stringify(listed).includes('private-test-key'));
     for (const provider of expected) {
@@ -144,20 +147,21 @@ test('ManuAI quota errors are hidden when all configured providers are exhausted
   }
 });
 
-test('ManuAI automatically switches to another configured provider when the selected one is unavailable', async () => {
-  const keys = ['GOOGLE_AI_API_KEY', 'OPENROUTER_API_KEY', 'DEPLOY_API_KEY'];
+test('ManuAI falls through exhausted providers and answers with configured Deploy', async () => {
+  const keys = ['GOOGLE_AI_API_KEY', 'OPENROUTER_API_KEY', 'DEPLOY_API_KEY', 'AIMLAPI_API_KEY'];
   const previous = {
     fetch: globalThis.fetch,
     env: Object.fromEntries(keys.map((key) => [key, process.env[key]])),
   };
   process.env.GOOGLE_AI_API_KEY = 'test-google-key';
   process.env.OPENROUTER_API_KEY = 'test-openrouter-key';
-  delete process.env.DEPLOY_API_KEY;
+  process.env.DEPLOY_API_KEY = 'test-deploy-key';
   const calls = [];
   globalThis.fetch = async (url) => {
     calls.push(url);
-    if (url.includes('generativelanguage.googleapis.com')) return new Response('', { status: 503 });
-    return new Response(JSON.stringify({ choices: [{ message: { content: 'ManuAI answer from backup.' } }] }), {
+    if (url.includes('generativelanguage.googleapis.com')) return new Response('', { status: 429 });
+    if (url.includes('openrouter.ai')) return new Response('', { status: 402 });
+    return new Response(JSON.stringify({ choices: [{ message: { content: 'ManuAI answer from Deploy.' } }] }), {
       status: 200,
       headers: { 'Content-Type': 'application/json' },
     });
@@ -165,11 +169,12 @@ test('ManuAI automatically switches to another configured provider when the sele
 
   try {
     const answer = await askManuAI([{ role: 'user', content: 'How much did we sell?' }], 'google');
-    assert.equal(answer.content, 'ManuAI answer from backup.');
-    assert.equal(answer.provider, 'openrouter');
+    assert.equal(answer.content, 'ManuAI answer from Deploy.');
+    assert.equal(answer.provider, 'deploy');
     assert.deepEqual(calls, [
       'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
       'https://openrouter.ai/api/v1/chat/completions',
+      'https://api.deploy.com/api/v1/chat/completions',
     ]);
   } finally {
     globalThis.fetch = previous.fetch;
@@ -181,14 +186,14 @@ test('ManuAI automatically switches to another configured provider when the sele
 });
 
 test('ManuAI uses a friendly fallback notice only after every configured provider fails', async () => {
-  const keys = ['GOOGLE_AI_API_KEY', 'OPENROUTER_API_KEY', 'DEPLOY_API_KEY'];
+  const keys = ['GOOGLE_AI_API_KEY', 'OPENROUTER_API_KEY', 'DEPLOY_API_KEY', 'AIMLAPI_API_KEY'];
   const previous = {
     fetch: globalThis.fetch,
     env: Object.fromEntries(keys.map((key) => [key, process.env[key]])),
   };
   process.env.GOOGLE_AI_API_KEY = 'test-google-key';
   process.env.OPENROUTER_API_KEY = 'test-openrouter-key';
-  delete process.env.DEPLOY_API_KEY;
+  process.env.DEPLOY_API_KEY = 'test-deploy-key';
   globalThis.fetch = async () => new Response('', { status: 503 });
 
   try {
@@ -231,11 +236,15 @@ test('ManuAI renders text content blocks returned by compatible providers', asyn
 });
 
 test('ManuAI retries an empty provider response and reports a useful error if it stays empty', async () => {
+  const keys = ['GOOGLE_AI_API_KEY', 'OPENROUTER_API_KEY', 'DEPLOY_API_KEY', 'AIMLAPI_API_KEY'];
   const previous = {
     fetch: globalThis.fetch,
-    apiKey: process.env.GOOGLE_AI_API_KEY,
+    env: Object.fromEntries(keys.map((key) => [key, process.env[key]])),
   };
   process.env.GOOGLE_AI_API_KEY = 'test-google-key';
+  delete process.env.OPENROUTER_API_KEY;
+  delete process.env.DEPLOY_API_KEY;
+  delete process.env.AIMLAPI_API_KEY;
   let callCount = 0;
   globalThis.fetch = async (_url, options) => {
     callCount += 1;
@@ -268,12 +277,14 @@ test('ManuAI retries an empty provider response and reports a useful error if it
     };
     await assert.rejects(
       askManuAI([{ role: 'user', content: 'How is business?' }], 'google'),
-      /try again or choose another provider/i,
+      /Quick answers are still available/i,
     );
     assert.equal(callCount, 2);
   } finally {
     globalThis.fetch = previous.fetch;
-    if (previous.apiKey === undefined) delete process.env.GOOGLE_AI_API_KEY;
-    else process.env.GOOGLE_AI_API_KEY = previous.apiKey;
+    for (const [key, value] of Object.entries(previous.env)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
   }
 });

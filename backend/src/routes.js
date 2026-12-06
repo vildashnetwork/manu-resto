@@ -1416,6 +1416,7 @@ router.get('/reports', asyncRoute(async (req, res) => {
       creditSales,
       debtRecovered,
       expenses: expenseTotal,
+      cashExpenses,
       netCashMovement: cashSales + cashRepayments - cashExpenses,
       grossProfitEstimate,
       outstandingDebt,

@@ -4,7 +4,7 @@ import {
   Keyboard, Platform, TextInput, findNodeHandle, useWindowDimensions,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { useCameraPermission } from 'react-native-vision-camera';
+import useCameraPermission from '../../src/components/useCameraPermission';
 import NativeBarcodeScanner from '../../src/components/NativeBarcodeScanner';
 import {
   Hero, Card, Btn, Chip, Field, SearchBox, IconDot, Pill, Empty, Fab, Section, useLoad, ScreenShimmer, screenStyle, body,

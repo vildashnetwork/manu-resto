@@ -1,9 +1,68 @@
-import React, { useMemo, useRef, useState } from 'react';
-import { Alert, Keyboard, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { Hero, Card, Btn, Field, SearchBox, Row, Avatar, Empty, useLoad, ScreenShimmer, screenStyle, body } from '../src/components/ui';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Alert, Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { Hero, Btn, Field, SearchBox, Row, Avatar, Empty, useLoad, ScreenShimmer, screenStyle, body } from '../src/components/ui';
 import { createStockExchange, getCustomers, getProducts, recordGoodsSettlement } from '../src/api/repo';
 import { fcfa, parseAmount, uid } from '../src/utils';
 import { colors } from '../src/theme';
+
+/* ---------- Small building blocks ---------- */
+
+function Section({ number, title, hint, children }) {
+  return (
+    <View style={styles.section}>
+      <View style={styles.sectionHead}>
+        <View style={styles.stepNumber}><Text style={styles.stepNumberText}>{number}</Text></View>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.stepTitle}>{title}</Text>
+          {hint ? <Text style={styles.stepHint}>{hint}</Text> : null}
+        </View>
+      </View>
+      <View style={{ marginTop: 12 }}>{children}</View>
+    </View>
+  );
+}
+
+function Initial({ name, big }) {
+  return (
+    <View style={[styles.initial, big && styles.initialBig]}>
+      <Text style={[styles.initialText, big && { fontSize: 17 }]}>{name.slice(0, 1).toUpperCase()}</Text>
+    </View>
+  );
+}
+
+// Tap-based quantity control: no keyboard needed.
+function QtyStepper({ label, sub, value, onChange, max }) {
+  const n = parseAmount(value) || 0;
+  const dec = () => onChange(String(Math.max(1, n - 1)));
+  const inc = () => onChange(String(max ? Math.min(max, n + 1) : n + 1));
+  return (
+    <View style={styles.stepperRow}>
+      <View style={{ flex: 1 }}>
+        <Text style={styles.stepperLabel} numberOfLines={1}>{label}</Text>
+        {sub ? <Text style={styles.stepperSub}>{sub}</Text> : null}
+      </View>
+      <View style={styles.stepper}>
+        <Pressable onPress={dec} disabled={n <= 1} hitSlop={6} style={[styles.stepperBtn, n <= 1 && { opacity: 0.35 }]} accessibilityLabel="Decrease quantity">
+          <Ionicons name="remove" size={20} color={colors.forest} />
+        </Pressable>
+        <Text style={styles.stepperValue}>{n}</Text>
+        <Pressable onPress={inc} disabled={!!max && n >= max} hitSlop={6} style={[styles.stepperBtn, !!max && n >= max && { opacity: 0.35 }]} accessibilityLabel="Increase quantity">
+          <Ionicons name="add" size={20} color={colors.forest} />
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
+function SummaryLine({ label, value, color, bold }) {
+  return (
+    <View style={styles.summaryLine}>
+      <Text style={[styles.summaryLabel, bold && { color: colors.ink, fontWeight: '800' }]}>{label}</Text>
+      <Text style={[styles.summaryValue, color && { color }, bold && { fontWeight: '900' }]}>{value}</Text>
+    </View>
+  );
+}
 
 function ProductPicker({ title, products, selected, onSelect, excludeId }) {
   const [query, setQuery] = useState('');
@@ -12,26 +71,26 @@ function ProductPicker({ title, products, selected, onSelect, excludeId }) {
   );
   const chosen = products.find((product) => product.id === selected);
   return (
-    <View style={{ marginTop: 16 }}>
+    <View>
       <Text style={styles.fieldHeading}>{title}</Text>
       {chosen ? (
-        <Card style={styles.selectedProduct}>
-          <View style={styles.selectedProductIcon}><Text style={styles.selectedProductInitial}>{chosen.name.slice(0, 1).toUpperCase()}</Text></View>
+        <View style={styles.selectedProduct}>
+          <Initial name={chosen.name} big />
           <View style={{ flex: 1 }}>
-            <Text style={styles.selectedProductName}>{chosen.name}</Text>
+            <Text style={styles.selectedProductName} numberOfLines={1}>{chosen.name}</Text>
             <Text style={styles.selectedProductMeta}>{fcfa(chosen.price)} each · {chosen.stock} in stock</Text>
           </View>
           <Btn small variant="soft" title="Change" onPress={() => { onSelect(''); setQuery(''); }} />
-        </Card>
+        </View>
       ) : (
         <>
           <SearchBox value={query} onChangeText={setQuery} placeholder="Search tracked products" />
-          <Card style={styles.productResults}>
+          <View style={styles.listBox}>
             {matches.slice(0, 6).map((product, index, list) => (
               <Row
                 key={product.id}
                 last={index === list.length - 1}
-                leading={<View style={styles.productIcon}><Text style={styles.productInitial}>{product.name.slice(0, 1).toUpperCase()}</Text></View>}
+                leading={<Initial name={product.name} />}
                 left={product.name}
                 sub={`${product.stock} in stock`}
                 right={fcfa(product.price)}
@@ -39,7 +98,7 @@ function ProductPicker({ title, products, selected, onSelect, excludeId }) {
               />
             ))}
             {matches.length === 0 ? <Empty icon="search-outline" title="No product found" hint="Try another product name." /> : null}
-          </Card>
+          </View>
           {matches.length > 6 ? <Text style={styles.resultHint}>Showing 6 of {matches.length} matches. Refine your search to see another.</Text> : null}
         </>
       )}
@@ -47,17 +106,7 @@ function ProductPicker({ title, products, selected, onSelect, excludeId }) {
   );
 }
 
-function StepHeading({ number, title, hint }) {
-  return (
-    <View style={styles.stepHeading}>
-      <View style={styles.stepNumber}><Text style={styles.stepNumberText}>{number}</Text></View>
-      <View style={{ flex: 1 }}>
-        <Text style={styles.stepTitle}>{title}</Text>
-        {hint ? <Text style={styles.stepHint}>{hint}</Text> : null}
-      </View>
-    </View>
-  );
-}
+/* ---------- Screen ---------- */
 
 export default function Settlements() {
   const [data, reload, loading] = useLoad(async () => {
@@ -76,7 +125,17 @@ export default function Settlements() {
   const [inQty, setInQty] = useState('1');
   const [exchangeCustomer, setExchangeCustomer] = useState('');
   const [busy, setBusy] = useState(false);
+  const [kbHeight, setKbHeight] = useState(0);
   const keyRef = useRef(uid());
+
+  // Extra scroll room while the keyboard is open, so the focused field can always be scrolled above it.
+  useEffect(() => {
+    const showEvt = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvt = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    const show = Keyboard.addListener(showEvt, (e) => setKbHeight(e.endCoordinates?.height || 0));
+    const hide = Keyboard.addListener(hideEvt, () => setKbHeight(0));
+    return () => { show.remove(); hide.remove(); };
+  }, []);
 
   const products = data?.products || [];
   const customers = data?.customers || [];
@@ -93,6 +152,9 @@ export default function Settlements() {
   const matchingCustomers = useMemo(() => customers.filter((item) =>
     (item.name + ' ' + (item.phone || '') + ' ' + (item.code || '')).toLowerCase().includes(customerSearch.trim().toLowerCase())
   ), [customers, customerSearch]);
+  const owingCustomers = matchingCustomers.filter((item) => item.balance > 0);
+  const overpaid = !!customer && amountApplied > customer.balance;
+  const clearedPct = customer && customer.balance > 0 ? Math.min(1, amountApplied / customer.balance) : 0;
 
   async function submitDebtSettlement() {
     if (busy) return;
@@ -153,134 +215,204 @@ export default function Settlements() {
   if (loading && !data) return <ScreenShimmer variant="detail" />;
 
   return (
-    <ScrollView style={screenStyle} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 40 }}>
+    <ScrollView
+      style={screenStyle}
+      keyboardShouldPersistTaps="handled"
+      keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
+      automaticallyAdjustKeyboardInsets
+      showsVerticalScrollIndicator={false}
+      contentContainerStyle={{ paddingBottom: 40 + kbHeight }}
+    >
       <Hero eyebrow="Cash, customer debt & inventory" title="Settlements & exchanges">
-        <Text style={{ color: 'rgba(255,255,255,0.78)', fontSize: 13, lineHeight: 19, marginTop: 8 }}>
+        <Text style={styles.heroText}>
           Record money and goods separately, or track one drink exchanged for another.
         </Text>
       </Hero>
+
       <View style={body}>
+        {/* Segmented control */}
         <View style={styles.modeSwitch}>
-          <Pressable onPress={() => setMode('debt')} style={[styles.modeButton, mode === 'debt' && styles.modeButtonActive]}>
-            <Text style={[styles.modeTitle, mode === 'debt' && styles.modeTitleActive]}>Debt payment</Text>
-            <Text style={[styles.modeSubtitle, mode === 'debt' && styles.modeSubtitleActive]}>Cash + returned goods</Text>
-          </Pressable>
-          <Pressable onPress={() => setMode('exchange')} style={[styles.modeButton, mode === 'exchange' && styles.modeButtonActive]}>
-            <Text style={[styles.modeTitle, mode === 'exchange' && styles.modeTitleActive]}>Drink exchange</Text>
-            <Text style={[styles.modeSubtitle, mode === 'exchange' && styles.modeSubtitleActive]}>Swap one stock item</Text>
-          </Pressable>
+          {[
+            { key: 'debt', icon: 'wallet-outline', title: 'Debt payment', sub: 'Cash + returned goods' },
+            { key: 'exchange', icon: 'swap-horizontal-outline', title: 'Drink exchange', sub: 'Swap one stock item' },
+          ].map((item) => {
+            const active = mode === item.key;
+            return (
+              <Pressable key={item.key} onPress={() => { Keyboard.dismiss(); setMode(item.key); }} style={[styles.modeButton, active && styles.modeButtonActive]}>
+                <Ionicons name={item.icon} size={20} color={active ? '#fff' : colors.muted} />
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.modeTitle, active && { color: '#fff' }]}>{item.title}</Text>
+                  <Text style={[styles.modeSubtitle, active && { color: 'rgba(255,255,255,0.75)' }]}>{item.sub}</Text>
+                </View>
+              </Pressable>
+            );
+          })}
         </View>
 
         {mode === 'debt' ? (
           <>
-            <Card>
-              <View style={styles.introTitleRow}>
-                <View style={[styles.introIcon, { backgroundColor: colors.forestTint }]}><Text style={styles.introEmoji}>₣</Text></View>
-                <Text style={styles.introTitle}>Settle an existing customer bill</Text>
-              </View>
-              <Text style={styles.introText}>
-                Apply a customer's existing debt using actual cash, returned stock, or both. Goods value reduces debt but never increases the cash total.
+            <View style={styles.infoBanner}>
+              <Ionicons name="information-circle" size={19} color={colors.forest} />
+              <Text style={styles.infoText}>
+                Goods received reduce the customer's debt but never increase the cash total.
               </Text>
-            </Card>
-            <StepHeading number="01" title="Choose the customer" hint="Only customers with an outstanding balance are listed." />
-            {customer ? (
-              <Card style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', flex: 1 }}>
-                  <Avatar name={customer.name} />
-                  <View style={{ marginLeft: 10 }}>
-                    <Text style={{ color: colors.ink, fontWeight: '800' }}>{customer.name}</Text>
-                    <Text style={{ color: colors.danger, fontSize: 12, marginTop: 2 }}>Owes {fcfa(customer.balance)}</Text>
-                  </View>
-                </View>
-                <Btn small variant="soft" title="Change" onPress={() => setCustomerId('')} />
-              </Card>
-            ) : (
-              <>
-                <SearchBox value={customerSearch} onChangeText={setCustomerSearch} placeholder="Find customer by name, phone or code" />
-                <Card style={{ paddingVertical: 2, marginBottom: 12 }}>
-                  {matchingCustomers.filter((item) => item.balance > 0).slice(0, 12).map((item, index, list) => (
-                    <Row
-                      key={item.id}
-                      last={index === list.length - 1}
-                      leading={<Avatar name={item.name} />}
-                      left={item.name}
-                      sub={item.phone || item.code || undefined}
-                      right={fcfa(item.balance)}
-                      rightColor={colors.danger}
-                      onPress={() => { setCustomerId(item.id); setCustomerSearch(''); }}
-                    />
-                  ))}
-                  {customers.filter((item) => item.balance > 0).length === 0 ? <Empty icon="people-outline" title="No open customer debts" /> : null}
-                </Card>
-              </>
-            )}
+            </View>
 
-            <StepHeading number="02" title="Enter what was received" hint="Cash and returned products are recorded separately." />
-            <Field label="Cash received (FCFA)" keyboardType="number-pad" value={cash} onChangeText={(value) => setCash(value.replace(/[^0-9]/g, ''))} placeholder="0" />
-            <ProductPicker title="Drink received as payment (optional)" products={products} selected={goodsProductId} onSelect={setGoodsProductId} />
-            {goodsProduct ? (
-              <View style={{ flexDirection: 'row', alignItems: 'flex-end', gap: 10 }}>
-                <Field style={{ flex: 1 }} label={`Quantity · ${goodsProduct.name}`} keyboardType="number-pad" value={goodsQty} onChangeText={(value) => setGoodsQty(value.replace(/[^0-9]/g, ''))} />
-                <Text style={{ color: colors.forest, fontWeight: '800', marginBottom: 22 }}>{fcfa(goodsValue)}</Text>
+            <Section number="1" title="Choose the customer" hint="Only customers with an outstanding balance are listed.">
+              {customer ? (
+                <View style={styles.selectedProduct}>
+                  <Avatar name={customer.name} />
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.selectedProductName} numberOfLines={1}>{customer.name}</Text>
+                    <Text style={[styles.selectedProductMeta, { color: colors.danger, fontWeight: '700' }]}>Owes {fcfa(customer.balance)}</Text>
+                  </View>
+                  <Btn small variant="soft" title="Change" onPress={() => setCustomerId('')} />
+                </View>
+              ) : (
+                <>
+                  <SearchBox value={customerSearch} onChangeText={setCustomerSearch} placeholder="Find customer by name, phone or code" />
+                  <View style={styles.listBox}>
+                    {owingCustomers.slice(0, 12).map((item, index, list) => (
+                      <Row
+                        key={item.id}
+                        last={index === list.length - 1}
+                        leading={<Avatar name={item.name} />}
+                        left={item.name}
+                        sub={item.phone || item.code || undefined}
+                        right={fcfa(item.balance)}
+                        rightColor={colors.danger}
+                        onPress={() => { setCustomerId(item.id); setCustomerSearch(''); }}
+                      />
+                    ))}
+                    {customers.filter((item) => item.balance > 0).length === 0 ? <Empty icon="people-outline" title="No open customer debts" /> : null}
+                    {customers.some((item) => item.balance > 0) && owingCustomers.length === 0 ? <Empty icon="search-outline" title="No customer found" hint="Try another name, phone or code." /> : null}
+                  </View>
+                </>
+              )}
+            </Section>
+
+            <Section number="2" title="Enter what was received" hint="Cash and returned products are recorded separately.">
+              <Field label="Cash received (FCFA)" keyboardType="number-pad" value={cash} onChangeText={(value) => setCash(value.replace(/[^0-9]/g, ''))} placeholder="0" />
+              {customer && customer.balance > 0 ? (
+                <View style={styles.chipRow}>
+                  <Pressable onPress={() => setCash(String(Math.max(0, Math.round(customer.balance - goodsValue))))} style={styles.chip}>
+                    <Ionicons name="flash-outline" size={14} color={colors.forest} />
+                    <Text style={styles.chipText}>Full balance</Text>
+                  </Pressable>
+                  {cash ? (
+                    <Pressable onPress={() => setCash('')} style={[styles.chip, { backgroundColor: '#fff' }]}>
+                      <Ionicons name="close" size={14} color={colors.muted} />
+                      <Text style={[styles.chipText, { color: colors.muted }]}>Clear</Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+              ) : null}
+
+              <View style={styles.divider} />
+
+              <ProductPicker title="Drink received as payment (optional)" products={products} selected={goodsProductId} onSelect={setGoodsProductId} />
+              {goodsProduct ? (
+                <QtyStepper
+                  label={`Quantity · ${goodsProduct.name}`}
+                  sub={`Worth ${fcfa(goodsValue)}`}
+                  value={goodsQty}
+                  onChange={setGoodsQty}
+                />
+              ) : null}
+            </Section>
+
+            <Section number="3" title="Review before saving" hint="Confirm the debt applied and cash actually received.">
+              <View style={styles.receipt}>
+                <Text style={styles.receiptEyebrow}>APPLIED TO DEBT</Text>
+                <Text style={[styles.receiptTotal, overpaid && { color: colors.danger }]}>{fcfa(amountApplied)}</Text>
+
+                {customer ? (
+                  <View style={{ marginTop: 12 }}>
+                    <View style={styles.progressTrack}>
+                      <View style={[styles.progressFill, { width: `${Math.round(clearedPct * 100)}%` }, overpaid && { backgroundColor: colors.danger }]} />
+                    </View>
+                    <Text style={styles.progressText}>{Math.round(clearedPct * 100)}% of {fcfa(customer.balance)} cleared</Text>
+                  </View>
+                ) : null}
+
+                <View style={styles.dashed} />
+                <SummaryLine label="Cash collected" value={fcfa(cashAmount)} />
+                <SummaryLine label="Goods received (not cash)" value={fcfa(goodsValue)} />
+                {customer ? (
+                  <SummaryLine label="Balance after payment" value={fcfa(Math.max(0, customer.balance - amountApplied))} color={overpaid ? colors.danger : colors.forest} bold />
+                ) : null}
+                {overpaid ? (
+                  <View style={styles.warn}>
+                    <Ionicons name="alert-circle" size={16} color={colors.danger} />
+                    <Text style={styles.warnText}>Cash plus goods cannot exceed the outstanding balance.</Text>
+                  </View>
+                ) : null}
               </View>
-            ) : null}
-            <StepHeading number="03" title="Review before saving" hint="Confirm the debt applied and cash actually received." />
-            <Card style={{ backgroundColor: colors.forestTint, marginTop: 2 }}>
-              <Text style={{ color: colors.ink, fontWeight: '800', fontSize: 15 }}>Settlement summary</Text>
-              <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 10 }}>
-                <Text style={{ color: colors.muted }}>Cash collected</Text><Text style={{ color: colors.ink, fontWeight: '700' }}>{fcfa(cashAmount)}</Text>
-              </View>
-              <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 6 }}>
-                <Text style={{ color: colors.muted }}>Goods received (not cash)</Text><Text style={{ color: colors.ink, fontWeight: '700' }}>{fcfa(goodsValue)}</Text>
-              </View>
-              <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 9, paddingTop: 9, borderTopWidth: 1, borderTopColor: colors.line }}>
-                <Text style={{ color: colors.ink, fontWeight: '800' }}>Applied to debt</Text><Text style={{ color: colors.forest, fontWeight: '900' }}>{fcfa(amountApplied)}</Text>
-              </View>
-              {customer ? <Text style={{ color: amountApplied > customer.balance ? colors.danger : colors.muted, marginTop: 7 }}>Balance after payment: {fcfa(Math.max(0, customer.balance - amountApplied))}</Text> : null}
-              {customer && amountApplied > customer.balance ? <Text style={{ color: colors.danger, fontWeight: '700', marginTop: 5 }}>Cash plus goods cannot exceed the outstanding balance.</Text> : null}
-            </Card>
+            </Section>
+
             <Btn
               variant="gold"
               icon="checkmark-circle"
               title={busy ? 'Recording…' : 'Record payment'}
               onPress={submitDebtSettlement}
               disabled={busy || !customer || amountApplied <= 0 || amountApplied > (customer?.balance || 0) || (goodsProduct && goodsCount <= 0)}
-              style={{ marginTop: 14 }}
+              style={{ marginTop: 16 }}
             />
           </>
         ) : (
           <>
-            <Card>
-              <View style={styles.introTitleRow}>
-                <View style={[styles.introIcon, { backgroundColor: colors.goldTint }]}><Text style={styles.introEmoji}>↔</Text></View>
-                <Text style={styles.introTitle}>Exchange one drink for another</Text>
-              </View>
-              <Text style={styles.introText}>
-                Record both sides together. The returned drink is added to stock and the drink handed out is deducted.
+            <View style={styles.infoBanner}>
+              <Ionicons name="information-circle" size={19} color={colors.forest} />
+              <Text style={styles.infoText}>
+                The returned drink is added to stock and the drink handed out is deducted.
               </Text>
-            </Card>
-            <StepHeading number="01" title="Add exchange details" hint="Customer name is optional and appears in stock history." />
-            <Field label="Customer name (optional)" value={exchangeCustomer} onChangeText={setExchangeCustomer} placeholder="Name for the exchange record" />
-            <StepHeading number="02" title="Choose what leaves stock" />
-            <ProductPicker title="Drink given to customer" products={products} selected={outProductId} onSelect={setOutProductId} excludeId={inProductId} />
-            {exchangeOut ? <Field label={`Quantity given · ${exchangeOut.name} (${exchangeOut.stock} available)`} keyboardType="number-pad" value={outQty} onChangeText={(value) => setOutQty(value.replace(/[^0-9]/g, ''))} /> : null}
-            <StepHeading number="03" title="Choose what comes back" />
-            <ProductPicker title="Drink received back into stock" products={products} selected={inProductId} onSelect={setInProductId} excludeId={outProductId} />
-            {exchangeIn ? <Field label={`Quantity received · ${exchangeIn.name}`} keyboardType="number-pad" value={inQty} onChangeText={(value) => setInQty(value.replace(/[^0-9]/g, ''))} /> : null}
+            </View>
+
+            <Section number="1" title="Exchange details" hint="Customer name is optional and appears in stock history.">
+              <Field label="Customer name (optional)" value={exchangeCustomer} onChangeText={setExchangeCustomer} placeholder="Name for the exchange record" />
+            </Section>
+
+            <Section number="2" title="What leaves stock">
+              <ProductPicker title="Drink given to customer" products={products} selected={outProductId} onSelect={setOutProductId} excludeId={inProductId} />
+              {exchangeOut ? (
+                <QtyStepper
+                  label={`Quantity given · ${exchangeOut.name}`}
+                  sub={`${exchangeOut.stock} available`}
+                  value={outQty}
+                  onChange={setOutQty}
+                  max={exchangeOut.stock}
+                />
+              ) : null}
+            </Section>
+
+            <Section number="3" title="What comes back">
+              <ProductPicker title="Drink received back into stock" products={products} selected={inProductId} onSelect={setInProductId} excludeId={outProductId} />
+              {exchangeIn ? (
+                <QtyStepper label={`Quantity received · ${exchangeIn.name}`} value={inQty} onChange={setInQty} />
+              ) : null}
+            </Section>
+
             {exchangeOut && exchangeIn ? (
-              <Card style={{ backgroundColor: colors.forestTint }}>
-                <Text style={{ color: colors.ink, fontWeight: '800' }}>Stock movement</Text>
-                <Text style={{ color: colors.danger, marginTop: 7 }}>−{exchangeOutCount} {exchangeOut.name}</Text>
-                <Text style={{ color: colors.ok, marginTop: 4 }}>+{exchangeInCount} {exchangeIn.name}</Text>
-              </Card>
+              <View style={styles.receipt}>
+                <Text style={styles.receiptEyebrow}>STOCK MOVEMENT</Text>
+                <View style={styles.moveRow}>
+                  <View style={[styles.moveBadge, { backgroundColor: colors.dangerTint }]}><Ionicons name="arrow-down" size={14} color={colors.danger} /></View>
+                  <Text style={[styles.moveText, { color: colors.danger }]}>−{exchangeOutCount} {exchangeOut.name}</Text>
+                </View>
+                <View style={styles.moveRow}>
+                  <View style={[styles.moveBadge, { backgroundColor: colors.forestTint }]}><Ionicons name="arrow-up" size={14} color={colors.ok || colors.forest} /></View>
+                  <Text style={[styles.moveText, { color: colors.ok || colors.forest }]}>+{exchangeInCount} {exchangeIn.name}</Text>
+                </View>
+              </View>
             ) : null}
+
             <Btn
               variant="gold"
               icon="swap-horizontal"
               title={busy ? 'Recording…' : 'Record exchange'}
               onPress={submitExchange}
               disabled={busy || !exchangeOut || !exchangeIn || exchangeOut.id === exchangeIn.id || exchangeOutCount <= 0 || exchangeInCount <= 0 || exchangeOutCount > (exchangeOut?.stock || 0)}
-              style={{ marginTop: 14 }}
+              style={{ marginTop: 16 }}
             />
           </>
         )}
@@ -289,32 +421,70 @@ export default function Settlements() {
   );
 }
 
+const CARD = {
+  backgroundColor: '#fff',
+  borderRadius: 18,
+  borderWidth: 1,
+  borderColor: colors.line,
+};
+
 const styles = StyleSheet.create({
-  modeSwitch: { flexDirection: 'row', padding: 4, marginBottom: 14, borderRadius: 16, backgroundColor: '#E8E7DF', gap: 5 },
-  modeButton: { flex: 1, minHeight: 58, justifyContent: 'center', paddingHorizontal: 10, paddingVertical: 8, borderRadius: 12 },
-  modeButtonActive: { backgroundColor: colors.forest, shadowColor: colors.forestDark, shadowOpacity: 0.15, shadowRadius: 5, elevation: 2 },
-  modeTitle: { color: colors.muted, fontSize: 13, fontWeight: '800', textAlign: 'center' },
-  modeTitleActive: { color: '#fff' },
-  modeSubtitle: { color: colors.faint, fontSize: 10, textAlign: 'center', marginTop: 3 },
-  modeSubtitleActive: { color: 'rgba(255,255,255,0.75)' },
-  introTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  introIcon: { width: 35, height: 35, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
-  introEmoji: { color: colors.forest, fontSize: 18, fontWeight: '900' },
-  introTitle: { flex: 1, color: colors.ink, fontSize: 15, fontWeight: '900' },
-  introText: { color: colors.muted, fontSize: 12, lineHeight: 18, marginTop: 9 },
-  stepHeading: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 19, marginBottom: 9 },
-  stepNumber: { width: 30, height: 30, borderRadius: 10, backgroundColor: colors.forest, alignItems: 'center', justifyContent: 'center' },
-  stepNumberText: { color: colors.goldTint, fontSize: 10, fontWeight: '900' },
-  stepTitle: { color: colors.ink, fontSize: 14, fontWeight: '900' },
+  heroText: { color: 'rgba(255,255,255,0.78)', fontSize: 13, lineHeight: 19, marginTop: 8 },
+
+  modeSwitch: { flexDirection: 'row', padding: 4, marginBottom: 12, borderRadius: 18, backgroundColor: '#fff', borderWidth: 1, borderColor: colors.line, gap: 4 },
+  modeButton: { flex: 1, minHeight: 56, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 10, paddingVertical: 8, borderRadius: 14 },
+  modeButtonActive: { backgroundColor: colors.forest },
+  modeTitle: { color: colors.ink, fontSize: 13, fontWeight: '800' },
+  modeSubtitle: { color: colors.faint, fontSize: 10, marginTop: 2 },
+
+  infoBanner: { flexDirection: 'row', alignItems: 'center', gap: 9, padding: 12, borderRadius: 14, backgroundColor: colors.forestTint },
+  infoText: { flex: 1, color: colors.forest, fontSize: 12, lineHeight: 17, fontWeight: '600' },
+
+  section: { ...CARD, padding: 14, marginTop: 14 },
+  sectionHead: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  stepNumber: { width: 28, height: 28, borderRadius: 14, backgroundColor: colors.forest, alignItems: 'center', justifyContent: 'center' },
+  stepNumberText: { color: '#fff', fontSize: 13, fontWeight: '900' },
+  stepTitle: { color: colors.ink, fontSize: 15, fontWeight: '800' },
   stepHint: { color: colors.muted, fontSize: 11, lineHeight: 15, marginTop: 2 },
+
   fieldHeading: { color: colors.ink, fontSize: 12, fontWeight: '800', marginBottom: 8 },
-  selectedProduct: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 10, marginBottom: 4, borderColor: colors.forestMid, borderWidth: 1 },
-  selectedProductIcon: { width: 39, height: 39, borderRadius: 13, backgroundColor: colors.forestTint, alignItems: 'center', justifyContent: 'center' },
-  selectedProductInitial: { color: colors.forest, fontSize: 16, fontWeight: '900' },
+  divider: { height: 1, backgroundColor: colors.line, marginVertical: 14 },
+
+  initial: { width: 34, height: 34, borderRadius: 17, backgroundColor: colors.forestTint, alignItems: 'center', justifyContent: 'center' },
+  initialBig: { width: 42, height: 42, borderRadius: 21 },
+  initialText: { color: colors.forest, fontSize: 14, fontWeight: '900' },
+
+  selectedProduct: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 10, borderRadius: 14, backgroundColor: colors.forestTint, borderWidth: 1, borderColor: colors.forestMid },
   selectedProductName: { color: colors.ink, fontSize: 14, fontWeight: '800' },
   selectedProductMeta: { color: colors.muted, fontSize: 11, marginTop: 3 },
-  productResults: { paddingVertical: 2, marginBottom: 5 },
-  productIcon: { width: 34, height: 34, borderRadius: 11, backgroundColor: colors.forestTint, alignItems: 'center', justifyContent: 'center' },
-  productInitial: { color: colors.forest, fontSize: 14, fontWeight: '900' },
-  resultHint: { color: colors.faint, fontSize: 10, marginBottom: 8 },
+  listBox: { borderRadius: 14, borderWidth: 1, borderColor: colors.line, backgroundColor: '#fff', paddingVertical: 2, marginTop: 8, overflow: 'hidden' },
+  resultHint: { color: colors.faint, fontSize: 10, marginTop: 6 },
+
+  chipRow: { flexDirection: 'row', gap: 8, marginTop: 2 },
+  chip: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 12, paddingVertical: 7, borderRadius: 999, backgroundColor: colors.forestTint, borderWidth: 1, borderColor: colors.line },
+  chipText: { color: colors.forest, fontSize: 12, fontWeight: '700' },
+
+  stepperRow: { flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: 14, padding: 10, paddingLeft: 12, borderRadius: 14, borderWidth: 1, borderColor: colors.line },
+  stepperLabel: { color: colors.ink, fontSize: 13, fontWeight: '700' },
+  stepperSub: { color: colors.muted, fontSize: 11, marginTop: 2 },
+  stepper: { flexDirection: 'row', alignItems: 'center', backgroundColor: colors.forestTint, borderRadius: 999, padding: 3 },
+  stepperBtn: { width: 34, height: 34, borderRadius: 17, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center' },
+  stepperValue: { minWidth: 40, textAlign: 'center', color: colors.ink, fontSize: 16, fontWeight: '900' },
+
+  receipt: { ...CARD, padding: 16, backgroundColor: '#fff' },
+  receiptEyebrow: { color: colors.muted, fontSize: 10, fontWeight: '800', letterSpacing: 1.2 },
+  receiptTotal: { color: colors.forest, fontSize: 30, fontWeight: '900', marginTop: 4 },
+  progressTrack: { height: 8, borderRadius: 4, backgroundColor: colors.forestTint, overflow: 'hidden' },
+  progressFill: { height: 8, borderRadius: 4, backgroundColor: colors.forest },
+  progressText: { color: colors.muted, fontSize: 11, marginTop: 6 },
+  dashed: { marginVertical: 14, borderTopWidth: 1, borderTopColor: colors.line, borderStyle: 'dashed' },
+  summaryLine: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 4 },
+  summaryLabel: { color: colors.muted, fontSize: 13 },
+  summaryValue: { color: colors.ink, fontSize: 13, fontWeight: '700' },
+  warn: { flexDirection: 'row', alignItems: 'center', gap: 7, marginTop: 10, padding: 10, borderRadius: 10, backgroundColor: colors.dangerTint },
+  warnText: { flex: 1, color: colors.danger, fontSize: 12, fontWeight: '700', lineHeight: 16 },
+
+  moveRow: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 12 },
+  moveBadge: { width: 26, height: 26, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
+  moveText: { fontSize: 15, fontWeight: '800' },
 });

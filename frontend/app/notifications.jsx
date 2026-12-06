@@ -1,13 +1,13 @@
-import React, { useCallback, useContext, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import React, { useCallback, useContext, useMemo, useState } from 'react';
+import { ActivityIndicator, Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import { Btn, Card, Empty, Pill, screenStyle } from '../src/components/ui';
+import { Btn, Card, Empty, Pill, SearchBox, screenStyle } from '../src/components/ui';
 import { NotificationContext, RefreshContext } from '../src/components/AppNavigation';
 import { getNotifications, markAllNotificationsRead, markNotificationRead } from '../src/api/repo';
 import EmailHtmlPreview from '../src/components/EmailHtmlPreview';
 import { fmtDateTime } from '../src/utils';
-import { colors, radius, shadow } from '../src/theme';
+import { colors, radius } from '../src/theme';
 
 const iconForType = {
   urgentDebt: 'alert-circle-outline',
@@ -21,6 +21,61 @@ const iconForType = {
   dailySummary: 'bar-chart-outline',
   test: 'mail-outline',
 };
+
+const labelForType = {
+  urgentDebt: 'Urgent debt',
+  outOfStock: 'Out of stock',
+  lowStock: 'Low stock',
+  creditDebt: 'Credit debt',
+  customerPayments: 'Payments',
+  sales: 'Sales',
+  stock: 'Stock',
+  expenses: 'Expenses',
+  dailySummary: 'Daily summary',
+  test: 'Test',
+};
+
+const STATUS_FILTERS = [
+  { key: 'all', label: 'All' },
+  { key: 'unread', label: 'Unread' },
+  { key: 'sent', label: 'Sent' },
+  { key: 'failed', label: 'Failed' },
+];
+
+const RANGE_FILTERS = [
+  { key: 'all', label: 'Any time' },
+  { key: 'today', label: 'Today' },
+  { key: '7d', label: 'Last 7 days' },
+  { key: '30d', label: 'Last 30 days' },
+];
+
+function toMillis(value) {
+  if (typeof value === 'number') return value;
+  const parsed = new Date(value).getTime();
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function rangeStart(range) {
+  const now = new Date();
+  if (range === 'today') return new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  if (range === '7d') return Date.now() - 7 * 86400000;
+  if (range === '30d') return Date.now() - 30 * 86400000;
+  return 0;
+}
+
+function FilterChip({ label, count, active, onPress, icon }) {
+  return (
+    <Pressable onPress={onPress} accessibilityRole="button" accessibilityState={{ selected: active }} style={[styles.chip, active && styles.chipActive]}>
+      {icon ? <Ionicons name={icon} size={14} color={active ? '#fff' : colors.forest} /> : null}
+      <Text style={[styles.chipText, active && styles.chipTextActive]}>{label}</Text>
+      {count !== undefined ? (
+        <View style={[styles.chipCount, active && { backgroundColor: 'rgba(255,255,255,0.22)' }]}>
+          <Text style={[styles.chipCountText, active && { color: '#fff' }]}>{count}</Text>
+        </View>
+      ) : null}
+    </Pressable>
+  );
+}
 
 function EmailPreview({ notification }) {
   const lines = String(notification.message || '').split(/\r?\n/);
@@ -65,6 +120,11 @@ export default function Notifications() {
   const [error, setError] = useState('');
   const [opened, setOpened] = useState({});
   const [busy, setBusy] = useState(false);
+  const [query, setQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState('all');
+  const [typeFilter, setTypeFilter] = useState('all');
+  const [rangeFilter, setRangeFilter] = useState('all');
+  const [moreOpen, setMoreOpen] = useState(false);
   const { refreshUnreadCount } = useContext(NotificationContext);
   const { registerRefresh, unregisterRefresh } = useContext(RefreshContext);
 
@@ -92,6 +152,48 @@ export default function Notifications() {
 
   const notifications = data?.notifications || [];
   const unreadCount = data?.unreadCount || 0;
+
+  // Counts for the status chips (always based on the full list).
+  const statusCounts = useMemo(() => ({
+    all: notifications.length,
+    unread: notifications.filter((item) => !item.readAt).length,
+    sent: notifications.filter((item) => item.status === 'sent').length,
+    failed: notifications.filter((item) => item.status === 'failed').length,
+  }), [notifications]);
+
+  // Only offer types that actually exist in the history.
+  const typeOptions = useMemo(() => {
+    const counts = {};
+    notifications.forEach((item) => { counts[item.type] = (counts[item.type] || 0) + 1; });
+    return Object.keys(counts).sort((a, b) => counts[b] - counts[a]).map((key) => ({ key, count: counts[key] }));
+  }, [notifications]);
+
+  const filtered = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    const since = rangeStart(rangeFilter);
+    return notifications.filter((item) => {
+      if (statusFilter === 'unread' && item.readAt) return false;
+      if (statusFilter === 'sent' && item.status !== 'sent') return false;
+      if (statusFilter === 'failed' && item.status !== 'failed') return false;
+      if (typeFilter !== 'all' && item.type !== typeFilter) return false;
+      if (since && toMillis(item.created_at) < since) return false;
+      if (needle) {
+        const haystack = `${item.subject || ''} ${item.message || ''} ${item.recipient || ''}`.toLowerCase();
+        if (!haystack.includes(needle)) return false;
+      }
+      return true;
+    });
+  }, [notifications, query, statusFilter, typeFilter, rangeFilter]);
+
+  const advancedCount = (typeFilter !== 'all' ? 1 : 0) + (rangeFilter !== 'all' ? 1 : 0);
+  const activeFilterCount = advancedCount + (statusFilter !== 'all' ? 1 : 0) + (query.trim() ? 1 : 0);
+
+  function clearFilters() {
+    setQuery('');
+    setStatusFilter('all');
+    setTypeFilter('all');
+    setRangeFilter('all');
+  }
 
   async function toggleNotification(notification) {
     const shouldOpen = !opened[notification.id];
@@ -131,7 +233,13 @@ export default function Notifications() {
   }
 
   return (
-    <ScrollView style={screenStyle} contentContainerStyle={styles.page} showsVerticalScrollIndicator={false}>
+    <ScrollView
+      style={screenStyle}
+      contentContainerStyle={styles.page}
+      keyboardShouldPersistTaps="handled"
+      keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
+      showsVerticalScrollIndicator={false}
+    >
       <View style={styles.heading}>
         <View style={styles.headingIcon}><Ionicons name="mail-unread-outline" size={23} color={colors.forest} /></View>
         <View style={{ flex: 1 }}>
@@ -155,11 +263,67 @@ export default function Notifications() {
         </Pressable>
       </View>
 
-      <View style={styles.listHeader}>
-        <View>
-          <Text style={styles.sectionTitle}>Recent emails</Text>
-          <Text style={styles.sectionSubtitle}>Opening an email marks it as read.</Text>
+      {/* Filters */}
+      <SearchBox value={query} onChangeText={setQuery} placeholder="Search subject, message or recipient" />
+
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.chipRow}>
+        {STATUS_FILTERS.map((item) => (
+          <FilterChip
+            key={item.key}
+            label={item.label}
+            count={statusCounts[item.key]}
+            active={statusFilter === item.key}
+            onPress={() => { Keyboard.dismiss(); setStatusFilter(item.key); }}
+          />
+        ))}
+        <Pressable onPress={() => setMoreOpen((open) => !open)} accessibilityRole="button" accessibilityState={{ expanded: moreOpen }} style={[styles.moreButton, (moreOpen || advancedCount > 0) && styles.moreButtonOn]}>
+          <Ionicons name="options-outline" size={16} color={colors.forest} />
+          <Text style={styles.moreText}>Filters{advancedCount > 0 ? ` · ${advancedCount}` : ''}</Text>
+          <Ionicons name={moreOpen ? 'chevron-up' : 'chevron-down'} size={14} color={colors.forest} />
+        </Pressable>
+      </ScrollView>
+
+      {moreOpen ? (
+        <View style={styles.morePanel}>
+          <Text style={styles.panelLabel}>DATE</Text>
+          <View style={styles.wrapRow}>
+            {RANGE_FILTERS.map((item) => (
+              <FilterChip key={item.key} label={item.label} active={rangeFilter === item.key} onPress={() => setRangeFilter(item.key)} />
+            ))}
+          </View>
+
+          <Text style={[styles.panelLabel, { marginTop: 14 }]}>TYPE</Text>
+          <View style={styles.wrapRow}>
+            <FilterChip label="All types" active={typeFilter === 'all'} onPress={() => setTypeFilter('all')} />
+            {typeOptions.map((item) => (
+              <FilterChip
+                key={item.key}
+                icon={iconForType[item.key] || 'mail-outline'}
+                label={labelForType[item.key] || item.key}
+                count={item.count}
+                active={typeFilter === item.key}
+                onPress={() => setTypeFilter(item.key)}
+              />
+            ))}
+          </View>
         </View>
+      ) : null}
+
+      <View style={styles.listHeader}>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.sectionTitle}>Recent emails</Text>
+          <Text style={styles.sectionSubtitle}>
+            {activeFilterCount > 0
+              ? `Showing ${filtered.length} of ${notifications.length} emails`
+              : 'Opening an email marks it as read.'}
+          </Text>
+        </View>
+        {activeFilterCount > 0 ? (
+          <Pressable onPress={clearFilters} hitSlop={8} style={styles.clearButton} accessibilityRole="button">
+            <Ionicons name="close-circle" size={15} color={colors.muted} />
+            <Text style={styles.clearText}>Clear</Text>
+          </Pressable>
+        ) : null}
         <Btn small variant="soft" icon="checkmark-done-outline" title={busy ? 'Saving…' : 'Read all'} onPress={markAllRead} disabled={busy || unreadCount === 0} />
       </View>
 
@@ -183,7 +347,12 @@ export default function Notifications() {
             hint={error ? 'Check your connection and retry. New emails are saved here after the backend records them.' : 'Emails sent after notification history was enabled will appear here.'}
           />
         </Card>
-      ) : notifications.map((notification) => {
+      ) : filtered.length === 0 ? (
+        <Card style={styles.emptyCard}>
+          <Empty icon="funnel-outline" title="No emails match these filters" hint="Try a different search or clear the filters to see everything." />
+          <Btn small variant="soft" icon="close-circle-outline" title="Clear filters" onPress={clearFilters} style={{ marginTop: 6 }} />
+        </Card>
+      ) : filtered.map((notification) => {
         const expanded = Boolean(opened[notification.id]);
         const failed = notification.status === 'failed';
         const statusLabel = failed ? 'Failed' : notification.status === 'sending' ? 'Sending' : 'Sent';
@@ -248,15 +417,33 @@ const styles = StyleSheet.create({
   headingIcon: { width: 48, height: 48, borderRadius: radius.md, backgroundColor: colors.goldTint, alignItems: 'center', justifyContent: 'center' },
   title: { color: colors.ink, fontSize: 24, fontWeight: '900' },
   subtitle: { color: colors.muted, fontSize: 12, marginTop: 4 },
-  summaryRow: { flexDirection: 'row', gap: 9, marginBottom: 22 },
+  summaryRow: { flexDirection: 'row', gap: 9, marginBottom: 16 },
   summaryCard: { flex: 1, minHeight: 74, padding: 12, borderRadius: radius.md, backgroundColor: '#fff', borderWidth: 1, borderColor: colors.line },
   summaryValue: { color: colors.forest, fontSize: 23, fontWeight: '900' },
   summaryLabel: { color: colors.muted, fontSize: 11, marginTop: 2 },
   refreshCard: { width: 78, minHeight: 74, borderRadius: radius.md, borderWidth: 1, borderColor: colors.line, backgroundColor: colors.forestTint, alignItems: 'center', justifyContent: 'center', gap: 5 },
   refreshLabel: { color: colors.forest, fontSize: 10, fontWeight: '800' },
-  listHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginBottom: 11 },
+
+  chipRow: { gap: 8, paddingVertical: 12, paddingRight: 4 },
+  chip: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, minHeight: 36, borderRadius: 999, backgroundColor: '#fff', borderWidth: 1, borderColor: colors.line },
+  chipActive: { backgroundColor: colors.forest, borderColor: colors.forest },
+  chipText: { color: colors.ink, fontSize: 12, fontWeight: '700' },
+  chipTextActive: { color: '#fff' },
+  chipCount: { minWidth: 20, height: 18, paddingHorizontal: 5, borderRadius: 9, backgroundColor: colors.forestTint, alignItems: 'center', justifyContent: 'center' },
+  chipCountText: { color: colors.forest, fontSize: 10, fontWeight: '800' },
+  moreButton: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, minHeight: 36, borderRadius: 999, backgroundColor: colors.forestTint, borderWidth: 1, borderColor: colors.line },
+  moreButtonOn: { borderColor: colors.forestMid },
+  moreText: { color: colors.forest, fontSize: 12, fontWeight: '800' },
+  morePanel: { padding: 14, marginBottom: 6, borderRadius: radius.md, backgroundColor: '#fff', borderWidth: 1, borderColor: colors.line },
+  panelLabel: { color: colors.faint, fontSize: 10, fontWeight: '900', letterSpacing: 1, marginBottom: 8 },
+  wrapRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+
+  listHeader: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 10, marginBottom: 11 },
   sectionTitle: { color: colors.ink, fontSize: 17, fontWeight: '900' },
   sectionSubtitle: { color: colors.muted, fontSize: 11, marginTop: 3 },
+  clearButton: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingVertical: 6 },
+  clearText: { color: colors.muted, fontSize: 12, fontWeight: '700' },
+
   notificationCard: { marginBottom: 10, padding: 13, borderWidth: 1, borderColor: colors.line },
   unreadCard: { borderColor: colors.gold, borderLeftWidth: 3 },
   notificationTop: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },

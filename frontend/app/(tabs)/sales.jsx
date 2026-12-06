@@ -2,7 +2,7 @@ import React, { useMemo, useRef, useState } from 'react';
 import { View, Text, Image, ScrollView, Pressable, Alert, StyleSheet, TextInput, Modal, Platform, Keyboard } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { Asset } from 'expo-asset';
-import { useCameraPermission } from 'react-native-vision-camera';
+import useCameraPermission from '../../src/components/useCameraPermission';
 import NativeBarcodeScanner from '../../src/components/NativeBarcodeScanner';
 import KeyboardSheet from '../../src/components/KeyboardSheet';
 import * as FileSystem from 'expo-file-system/legacy';

@@ -355,8 +355,12 @@ export async function getAIThreads() {
   return collection(await get('/ai/threads'), 'threads');
 }
 
-export async function createAIThread() {
-  return entity(await post('/ai/threads', {}), 'thread');
+export async function getAIProviders() {
+  return collection(await get('/ai/providers'), 'providers');
+}
+
+export async function createAIThread(provider = 'openrouter') {
+  return entity(await post('/ai/threads', { provider }), 'thread');
 }
 
 export async function getAIThread(threadId) {
@@ -368,12 +372,13 @@ export async function getAIThread(threadId) {
   };
 }
 
-export async function sendAIMessage(threadId, { content, replyTo }) {
+export async function sendAIMessage(threadId, { content, replyTo, provider }) {
   if (!threadId) throw new Error('Chat ID is required');
   if (!content?.trim()) throw new Error('Write a message before sending it.');
   return entity(await post(`/ai/threads/${encodeURIComponent(threadId)}/messages`, {
     content: content.trim(),
     ...(replyTo ? { replyTo } : {}),
+    ...(provider ? { provider } : {}),
   }), 'message response');
 }
 

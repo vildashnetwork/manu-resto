@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { AI_TOOLS, buildBusinessTrend, resolvePeriod, askManuAI } from '../src/ai.js';
+import { AI_TOOLS, buildBusinessTrend, getAIProviders, resolvePeriod, askManuAI } from '../src/ai.js';
 
 const NOW = Date.UTC(2026, 11, 3, 14, 15);
 const DAY = 24 * 60 * 60 * 1000;
@@ -71,5 +71,75 @@ test('ManuAI explains invalid OpenRouter model configuration without hiding the 
     else process.env.OPENROUTER_API_KEY = previous.apiKey;
     if (previous.model === undefined) delete process.env.OPENROUTER_MODEL;
     else process.env.OPENROUTER_MODEL = previous.model;
+  }
+});
+
+test('ManuAI lists only provider configuration status and routes calls to each configured provider', async () => {
+  const previous = {
+    fetch: globalThis.fetch,
+    env: Object.fromEntries([
+      'OPENROUTER_API_KEY', 'OPENROUTER_MODEL', 'OPENROUTER_SITE_URL',
+      'GROQ_API_KEY', 'GROQ_MODEL',
+      'GOOGLE_AI_API_KEY', 'GOOGLE_AI_MODEL',
+    ].map((key) => [key, process.env[key]])),
+  };
+  const expected = [
+    { id: 'openrouter', key: 'OPENROUTER_API_KEY', modelKey: 'OPENROUTER_MODEL', model: 'test/openrouter-model', url: 'https://openrouter.ai/api/v1/chat/completions' },
+    { id: 'groq', key: 'GROQ_API_KEY', modelKey: 'GROQ_MODEL', model: 'test/groq-model', url: 'https://api.groq.com/openai/v1/chat/completions' },
+    { id: 'google', key: 'GOOGLE_AI_API_KEY', modelKey: 'GOOGLE_AI_MODEL', model: 'test/google-model', url: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions' },
+  ];
+  const calls = [];
+  for (const [index, provider] of expected.entries()) {
+    process.env[provider.key] = `private-test-key-${index}`;
+    process.env[provider.modelKey] = provider.model;
+  }
+  globalThis.fetch = async (url, options) => {
+    calls.push({ url, options: JSON.parse(options.body), authorization: options.headers.Authorization });
+    return new Response(JSON.stringify({ choices: [{ message: { content: 'Provider response' } }] }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  };
+
+  try {
+    const listed = getAIProviders();
+    assert.deepEqual(listed.map((provider) => [provider.id, provider.configured, provider.model]), [
+      ['openrouter', true, expected[0].model],
+      ['groq', true, expected[1].model],
+      ['google', true, expected[2].model],
+    ]);
+    assert.ok(!JSON.stringify(listed).includes('private-test-key'));
+    for (const provider of expected) {
+      assert.deepEqual(
+        await askManuAI([{ role: 'user', content: 'Hello' }], provider.id),
+        { content: 'Provider response', sources: [], charts: [] },
+      );
+    }
+    assert.deepEqual(calls.map((call) => call.url), expected.map((provider) => provider.url));
+    assert.deepEqual(calls.map((call) => call.options.model), expected.map((provider) => provider.model));
+    assert.deepEqual(calls.map((call) => call.authorization), expected.map((_, index) => `Bearer private-test-key-${index}`));
+  } finally {
+    globalThis.fetch = previous.fetch;
+    for (const [key, value] of Object.entries(previous.env)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
+
+test('ManuAI quota errors tell the user to switch providers', async () => {
+  const previous = {
+    fetch: globalThis.fetch,
+    apiKey: process.env.GROQ_API_KEY,
+  };
+  process.env.GROQ_API_KEY = 'test-groq-key';
+  globalThis.fetch = async () => new Response('', { status: 402 });
+
+  try {
+    await assert.rejects(askManuAI([], 'groq'), /choose another provider/i);
+  } finally {
+    globalThis.fetch = previous.fetch;
+    if (previous.apiKey === undefined) delete process.env.GROQ_API_KEY;
+    else process.env.GROQ_API_KEY = previous.apiKey;
   }
 });

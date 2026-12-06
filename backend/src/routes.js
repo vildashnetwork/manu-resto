@@ -15,7 +15,7 @@ import {
   Setting,
   StockMovement,
 } from './models.js';
-import { askManuAI } from './ai.js';
+import { askManuAI, getAIProviders } from './ai.js';
 import { notifyAdmin, notifyUrgentAdmin, sendTestEmail } from './email.js';
 
 const router = Router();
@@ -244,14 +244,22 @@ router.post('/notifications/read-all', asyncRoute(async (req, res) => {
   res.json({ markedRead: result.modifiedCount });
 }));
 
+router.get('/ai/providers', asyncRoute(async (req, res) => {
+  res.json({ providers: getAIProviders() });
+}));
+
 router.get('/ai/threads', asyncRoute(async (req, res) => {
   const threads = await AIThread.find().sort({ updated_at: -1 }).limit(100)
-    .select('title preview created_at updated_at').lean();
+    .select('title preview provider created_at updated_at').lean();
   res.json({ threads: threads.map((thread) => ({ ...thread, id: String(thread._id) })) });
 }));
 
 router.post('/ai/threads', asyncRoute(async (req, res) => {
-  const [thread] = await AIThread.create([{ title: 'New chat', preview: '' }]);
+  const providerId = typeof req.body.provider === 'string' ? req.body.provider : 'openrouter';
+  const provider = getAIProviders().find((item) => item.id === providerId);
+  if (!provider) throw httpError(400, 'Choose OpenRouter, Groq, or Google AI.');
+  if (!provider.configured) throw httpError(503, `${provider.name} is not configured. Add ${provider.id === 'google' ? 'GOOGLE_AI_API_KEY' : `${provider.name.toUpperCase()}_API_KEY`} to the backend environment.`);
+  const [thread] = await AIThread.create([{ title: 'New chat', preview: '', provider: providerId }]);
   res.status(201).json({ thread: { ...thread.toObject(), id: String(thread._id) } });
 }));
 
@@ -281,6 +289,10 @@ router.post('/ai/threads/:id/messages', asyncRoute(async (req, res) => {
   if (content.length > 4000) throw httpError(400, 'Messages must be 4,000 characters or fewer.');
   const thread = await AIThread.findById(req.params.id);
   if (!thread) throw httpError(404, 'Chat not found.');
+  const providerId = typeof req.body.provider === 'string' ? req.body.provider : (thread.provider || 'openrouter');
+  if (!getAIProviders().some((provider) => provider.id === providerId)) {
+    throw httpError(400, 'Choose OpenRouter, Groq, or Google AI.');
+  }
 
   let replyTo = null;
   let quotedMessage = null;
@@ -296,15 +308,18 @@ router.post('/ai/threads/:id/messages', asyncRoute(async (req, res) => {
     role: 'user',
     content,
     replyTo,
+    provider: providerId,
   }]);
   const previousThread = {
     title: thread.title,
     preview: thread.preview,
+    provider: thread.provider,
     updated_at: thread.updated_at,
   };
   const now = Date.now();
   if (thread.title === 'New chat') thread.title = content.replace(/\s+/g, ' ').slice(0, 64);
   thread.preview = content.replace(/\s+/g, ' ').slice(0, 160);
+  thread.provider = providerId;
   thread.updated_at = now;
   await thread.save();
 
@@ -320,12 +335,13 @@ router.post('/ai/threads/:id/messages', asyncRoute(async (req, res) => {
   }
   let answer;
   try {
-    answer = await askManuAI(modelMessages);
+    answer = await askManuAI(modelMessages, providerId);
   } catch (error) {
     try {
       await AIMessage.deleteOne({ _id: userMessage._id });
       thread.title = previousThread.title;
       thread.preview = previousThread.preview;
+      thread.provider = previousThread.provider;
       thread.updated_at = previousThread.updated_at;
       await thread.save();
     } catch (cleanupError) {
@@ -338,6 +354,7 @@ router.post('/ai/threads/:id/messages', asyncRoute(async (req, res) => {
     role: 'assistant',
     content: answer.content,
     replyTo: userMessage._id,
+    provider: providerId,
     sources: answer.sources,
     charts: answer.charts,
   }]);

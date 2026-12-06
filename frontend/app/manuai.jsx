@@ -430,7 +430,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Empty, useLoad } from '../src/components/ui';
 import AIMessageContent from '../src/components/AIMessageContent';
 import {
-  createAIThread, deleteAIThread, getAIThread, getAIThreads, sendAIMessage,
+  createAIThread, deleteAIThread, getAIProviders, getAIThread, getAIThreads, sendAIMessage,
 } from '../src/api/repo';
 import { fmtDateTime, uid } from '../src/utils';
 import { colors } from '../src/theme';
@@ -468,6 +468,12 @@ const STARTERS = [
   { icon: 'bar-chart-outline', text: 'Show me a chart of sales and cash for the last 7 days.' },
   { icon: 'receipt-outline', text: 'Summarize this month’s sales and expenses.' },
 ];
+
+const PROVIDER_NAMES = {
+  openrouter: 'OpenRouter',
+  groq: 'Groq',
+  google: 'Google AI',
+};
 
 /**
  * Keyboard handling that works on iOS, Android "resize" and Android edge-to-edge.
@@ -521,6 +527,10 @@ function ActionIcon({ name, label, onPress }) {
 
 export default function ManuAI() {
   const [threads, reloadThreads, loadingThreads] = useLoad(getAIThreads);
+  const [providers, setProviders] = useState([]);
+  const [providersLoading, setProvidersLoading] = useState(true);
+  const [providersError, setProvidersError] = useState('');
+  const [selectedProvider, setSelectedProvider] = useState('openrouter');
   const [threadId, setThreadId] = useState('');
   const [messages, setMessages] = useState([]);
   const [draft, setDraft] = useState('');
@@ -537,6 +547,27 @@ export default function ManuAI() {
 
   const currentThread = (threads || []).find((thread) => thread.id === threadId);
   const canSend = !!draft.trim() && !sending;
+  const currentProvider = providers.find((provider) => provider.id === selectedProvider);
+
+  useEffect(() => {
+    let active = true;
+    getAIProviders()
+      .then((availableProviders) => {
+        if (!active) return;
+        setProviders(availableProviders);
+        setProvidersError('');
+        setSelectedProvider((current) => availableProviders.some((provider) => provider.id === current && provider.configured)
+          ? current
+          : (availableProviders.find((provider) => provider.configured)?.id || availableProviders[0]?.id || 'openrouter'));
+      })
+      .catch((error) => {
+        if (active) setProvidersError(error.message || String(error));
+      })
+      .finally(() => {
+        if (active) setProvidersLoading(false);
+      });
+    return () => { active = false; };
+  }, []);
 
   const scrollToEnd = useCallback((animated = true) => {
     requestAnimationFrame(() => listRef.current?.scrollToEnd({ animated }));
@@ -551,7 +582,11 @@ export default function ManuAI() {
     }
     setLoadingMessages(true);
     getAIThread(threadId)
-      .then((result) => { if (active) setMessages(result.messages); })
+      .then((result) => {
+        if (!active) return;
+        setMessages(result.messages);
+        setSelectedProvider(result.thread.provider || 'openrouter');
+      })
       .catch((error) => { if (active) Alert.alert('Cannot open saved chat', error.message || String(error)); })
       .finally(() => { if (active) setLoadingMessages(false); });
     return () => { active = false; };
@@ -566,7 +601,7 @@ export default function ManuAI() {
   async function startNewChat() {
     try {
       Keyboard.dismiss();
-      const thread = await createAIThread();
+      const thread = await createAIThread(selectedProvider);
       setThreadId(thread.id);
       setMessages([]);
       setReplyTo(null);
@@ -581,6 +616,7 @@ export default function ManuAI() {
 
   function chooseThread(thread) {
     setThreadId(thread.id);
+    setSelectedProvider(thread.provider || 'openrouter');
     setReplyTo(null);
     setSendError('');
     setHistoryOpen(false);
@@ -629,11 +665,11 @@ export default function ManuAI() {
     try {
       let activeThreadId = threadId;
       if (!activeThreadId) {
-        const created = await createAIThread();
+        const created = await createAIThread(selectedProvider);
         activeThreadId = created.id;
         setThreadId(activeThreadId);
       }
-      const result = await sendAIMessage(activeThreadId, { content, replyTo: replyTo?.id });
+      const result = await sendAIMessage(activeThreadId, { content, replyTo: replyTo?.id, provider: selectedProvider });
       setMessages((current) => [
         ...current.filter((message) => message.id !== temporaryId),
         result.userMessage,
@@ -689,6 +725,7 @@ export default function ManuAI() {
         <View style={s.assistantActions}>
           <ActionIcon name="copy-outline" label="Copy message" onPress={() => copyMessage(item)} />
           <ActionIcon name="return-up-back-outline" label="Reply to message" onPress={() => { setReplyTo(item); inputRef.current?.focus(); }} />
+          <Text style={s.providerByline}>{PROVIDER_NAMES[item.provider] || item.provider || 'ManuAI'}</Text>
           <Text style={s.messageTime}>{fmtDateTime(item.created_at)}</Text>
         </View>
       </View>
@@ -818,6 +855,43 @@ export default function ManuAI() {
                 : <Ionicons name="arrow-up" size={20} color={canSend ? '#fff' : '#fff'} />}
             </Pressable>
           </View>
+          <View style={s.providerPickerHeader}>
+            <Text style={s.providerPickerLabel}>AI PROVIDER</Text>
+            <Text style={s.providerPickerHint}>{currentProvider ? currentProvider.model : 'Choose an enabled provider'}</Text>
+          </View>
+          {providersError ? (
+            <Text style={s.providerError}>Could not load providers: {providersError}</Text>
+          ) : null}
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.providerPicker}>
+            {providersLoading ? (
+            <ActivityIndicator size="small" color={C.accent} style={{ marginHorizontal: 10, marginVertical: 8 }} />
+            ) : providers.map((provider) => {
+            const selected = provider.id === selectedProvider;
+            return (
+              <Pressable
+                key={provider.id}
+                onPress={() => provider.configured && !sending && !loadingMessages && setSelectedProvider(provider.id)}
+                disabled={!provider.configured || sending || loadingMessages}
+                accessibilityRole="button"
+                accessibilityState={{ selected, disabled: !provider.configured || sending || loadingMessages }}
+                accessibilityLabel={`${provider.name}${provider.configured ? '' : ', API key not configured'}`}
+                style={[s.providerOption, selected && s.providerOptionSelected, !provider.configured && s.providerOptionDisabled]}
+              >
+                <View style={s.providerNameRow}>
+                  <Text style={[s.providerName, selected && s.providerNameSelected]}>{provider.name}</Text>
+                  <Ionicons
+                    name={!provider.configured ? 'lock-closed-outline' : selected ? 'checkmark-circle' : 'radio-button-off'}
+                    size={14}
+                    color={!provider.configured ? C.faint : selected ? '#fff' : C.muted}
+                  />
+                </View>
+                <Text style={[s.providerModel, selected && s.providerModelSelected]} numberOfLines={1}>
+                  {provider.configured ? provider.model : 'Add API key'}
+                </Text>
+              </Pressable>
+            );
+            })}
+          </ScrollView>
           {!kbOpen ? (
             <Text style={s.disclaimer}>ManuAI uses your business records. Verify important decisions against the originals.</Text>
           ) : null}
@@ -885,6 +959,7 @@ const s = StyleSheet.create({
   assistantActions: { flexDirection: 'row', alignItems: 'center', gap: 2, marginTop: 6, marginLeft: -6 },
   actionIcon: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
   messageTime: { color: C.faint, fontSize: 11, marginLeft: 8 },
+  providerByline: { color: C.accentMid, fontSize: 10, fontWeight: '700', marginLeft: 4 },
   sources: { color: C.muted, fontSize: 12, marginTop: 8 },
 
   quotedMessage: { borderLeftWidth: 3, borderLeftColor: colors.gold, paddingLeft: 9, marginBottom: 6, paddingVertical: 2 },
@@ -915,6 +990,19 @@ const s = StyleSheet.create({
   input: { flex: 1, maxHeight: 130, minHeight: 36, paddingHorizontal: 10, paddingTop: Platform.OS === 'ios' ? 8 : 6, paddingBottom: Platform.OS === 'ios' ? 8 : 6, color: C.ink, fontSize: 16, lineHeight: 22 },
   sendButton: { width: 36, height: 36, borderRadius: 18, backgroundColor: C.accent, alignItems: 'center', justifyContent: 'center', marginLeft: 6 },
   sendButtonOff: { backgroundColor: '#B9C9BF' },
+  providerPickerHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingHorizontal: 5, paddingTop: 10, paddingBottom: 5 },
+  providerPickerLabel: { color: C.muted, fontSize: 9, fontWeight: '900', letterSpacing: 1 },
+  providerPickerHint: { flex: 1, color: C.faint, fontSize: 9, textAlign: 'right' },
+  providerPicker: { flexDirection: 'row', gap: 7, paddingBottom: 5 },
+  providerOption: { width: 128, minHeight: 46, justifyContent: 'center', paddingHorizontal: 9, paddingVertical: 6, borderRadius: 12, borderWidth: 1, borderColor: C.line, backgroundColor: C.bg },
+  providerOptionSelected: { backgroundColor: C.accent, borderColor: C.accent },
+  providerOptionDisabled: { opacity: 0.53, backgroundColor: '#F3F4F2' },
+  providerNameRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 4 },
+  providerName: { color: C.ink, fontSize: 11, fontWeight: '800' },
+  providerNameSelected: { color: '#fff' },
+  providerModel: { color: C.muted, fontSize: 8, marginTop: 4 },
+  providerModelSelected: { color: 'rgba(255,255,255,0.78)' },
+  providerError: { color: C.danger, fontSize: 10, lineHeight: 14, marginBottom: 3 },
   disclaimer: { color: C.faint, fontSize: 11, textAlign: 'center', paddingTop: 8, paddingHorizontal: 12 },
 
   drawerOverlay: { flex: 1, flexDirection: 'row', backgroundColor: 'rgba(0,0,0,0.35)' },

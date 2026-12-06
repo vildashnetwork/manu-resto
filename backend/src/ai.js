@@ -13,6 +13,80 @@ import {
 const DAY = 24 * 60 * 60 * 1000;
 const TIME_ZONE = 'Africa/Douala';
 
+const PROVIDERS = {
+  openrouter: {
+    id: 'openrouter',
+    name: 'OpenRouter',
+    apiKeyEnv: 'OPENROUTER_API_KEY',
+    modelEnv: 'OPENROUTER_MODEL',
+    defaultModel: 'z-ai/glm-5.4',
+    endpoint: 'https://openrouter.ai/api/v1/chat/completions',
+  },
+  groq: {
+    id: 'groq',
+    name: 'Groq',
+    apiKeyEnv: 'GROQ_API_KEY',
+    modelEnv: 'GROQ_MODEL',
+    defaultModel: 'openai/gpt-oss-120b',
+    endpoint: 'https://api.groq.com/openai/v1/chat/completions',
+  },
+  google: {
+    id: 'google',
+    name: 'Google AI',
+    apiKeyEnv: 'GOOGLE_AI_API_KEY',
+    modelEnv: 'GOOGLE_AI_MODEL',
+    defaultModel: 'gemini-4-hydrogen',
+    endpoint: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
+  },
+};
+
+export function getAIProviders() {
+  return Object.values(PROVIDERS).map((provider) => ({
+    id: provider.id,
+    name: provider.name,
+    model: process.env[provider.modelEnv] || provider.defaultModel,
+    configured: Boolean(process.env[provider.apiKeyEnv]),
+  }));
+}
+
+function providerConfig(providerId) {
+  const provider = PROVIDERS[providerId];
+  if (!provider) {
+    const error = new Error('Choose OpenRouter, Groq, or Google AI.');
+    error.status = 400;
+    error.expose = true;
+    throw error;
+  }
+  const apiKey = process.env[provider.apiKeyEnv];
+  if (!apiKey) {
+    const error = new Error(`${provider.name} is not configured. Add ${provider.apiKeyEnv} to the backend environment.`);
+    error.status = 503;
+    error.expose = true;
+    throw error;
+  }
+  return {
+    ...provider,
+    apiKey,
+    model: process.env[provider.modelEnv] || provider.defaultModel,
+  };
+}
+
+function providerError(provider, status) {
+  const messages = {
+    400: `${provider.name} rejected this model request. Check that ${provider.model} supports tool calling.`,
+    401: `${provider.name} rejected its API key. Replace ${provider.apiKeyEnv} with a valid key.`,
+    402: `${provider.name} has insufficient credits or quota. Add credits or choose another provider below.`,
+    403: `${provider.name} denied this request. Check the API key permissions or choose another provider.`,
+    404: `${provider.name} could not find model "${provider.model}". Check ${provider.modelEnv}.`,
+    413: `${provider.name} rejected this conversation because it is too large. Start a new chat.`,
+    429: `${provider.name} is rate-limited or out of quota. Wait or choose another provider below.`,
+  };
+  const error = new Error(messages[status] || `${provider.name} is temporarily unavailable. Please try again or choose another provider.`);
+  error.status = status === 429 ? 429 : status === 400 ? 400 : 502;
+  error.expose = true;
+  return error;
+}
+
 const periodSchema = {
   type: 'string',
   enum: ['today', 'yesterday', '7_days', '30_days', 'all'],
@@ -361,16 +435,8 @@ export async function runBusinessTool(name, args = {}) {
   throw new Error(`Unsupported ManuAI data tool: ${name}`);
 }
 
-export async function askManuAI(messages) {
-  const apiKey = process.env.OPENROUTER_API_KEY;
-  const model = process.env.OPENROUTER_MODEL;
-  if (!apiKey || !model) {
-    const error = new Error('ManuAI is not configured. Set OPENROUTER_API_KEY and OPENROUTER_MODEL on the backend.');
-    error.status = 503;
-    error.expose = true;
-    throw error;
-  }
-
+export async function askManuAI(messages, providerId = 'openrouter') {
+  const provider = providerConfig(providerId);
   const context = [...messages];
   const usedTools = new Set();
   const charts = [];
@@ -380,16 +446,18 @@ export async function askManuAI(messages) {
   for (let turn = 0; turn < 6; turn += 1) {
     let response;
     try {
-      response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+      response = await fetch(provider.endpoint, {
         method: 'POST',
         headers: {
-          Authorization: `Bearer ${apiKey}`,
+          Authorization: `Bearer ${provider.apiKey}`,
           'Content-Type': 'application/json',
-          'X-Title': "Manu's Resto Manager",
-          ...(process.env.OPENROUTER_SITE_URL ? { 'HTTP-Referer': process.env.OPENROUTER_SITE_URL } : {}),
+          ...(providerId === 'openrouter' ? {
+            'X-Title': "Manu's Resto Manager",
+            ...(process.env.OPENROUTER_SITE_URL ? { 'HTTP-Referer': process.env.OPENROUTER_SITE_URL } : {}),
+          } : {}),
         },
         body: JSON.stringify({
-          model,
+          model: provider.model,
           messages: context,
           tools: AI_TOOLS,
           tool_choice: 'auto',
@@ -399,32 +467,21 @@ export async function askManuAI(messages) {
         signal: AbortSignal.timeout(45_000),
       });
     } catch (cause) {
-      const error = new Error('ManuAI could not reach OpenRouter. Please try again.');
+      const error = new Error(`ManuAI could not reach ${provider.name}. Please try again or choose another provider.`);
       error.status = 502;
       error.expose = true;
       error.cause = cause;
       throw error;
     }
     if (!response.ok) {
-      console.error(`OpenRouter request failed (HTTP ${response.status}).`);
-      const publicMessages = {
-        400: 'OpenRouter rejected this model request. Check that the selected model supports tool calling.',
-        401: 'OpenRouter rejected the backend API key. Replace OPENROUTER_API_KEY with a valid key.',
-        402: 'The OpenRouter account has insufficient credits. Add credits and try again.',
-        404: 'OpenRouter could not find the configured model. Check OPENROUTER_MODEL.',
-        429: 'ManuAI is busy right now. Please try again shortly.',
-      };
-      const error = new Error(publicMessages[response.status]
-        || 'OpenRouter is temporarily unavailable. Please try again shortly.');
-      error.status = response.status === 429 ? 429 : 502;
-      error.expose = true;
-      throw error;
+      console.error(`${provider.name} request failed (HTTP ${response.status}).`);
+      throw providerError(provider, response.status);
     }
     let payload;
     try {
       payload = await response.json();
     } catch (cause) {
-      const error = new Error('OpenRouter returned an invalid response. Please try again.');
+      const error = new Error(`${provider.name} returned an invalid response. Please try again.`);
       error.status = 502;
       error.expose = true;
       error.cause = cause;
@@ -432,7 +489,7 @@ export async function askManuAI(messages) {
     }
     const assistant = payload.choices?.[0]?.message;
     if (!assistant) {
-      const error = new Error('OpenRouter returned an empty response.');
+      const error = new Error(`${provider.name} returned an empty response.`);
       error.status = 502;
       error.expose = true;
       throw error;

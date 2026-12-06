@@ -449,8 +449,9 @@ export async function askManuAI(messages) {
       return { content, sources: [...usedTools], charts };
     }
 
-    context.push(assistant);
-    for (const call of calls.slice(0, 5)) {
+    const callsToRun = calls.slice(0, 5);
+    context.push({ ...assistant, tool_calls: callsToRun });
+    for (const call of callsToRun) {
       const name = call.function?.name;
       let args = {};
       try {

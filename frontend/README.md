@@ -6,6 +6,9 @@ eas build -p android --profile preview
 
 eas build:configureonte
 
+cd "C:\Users\VILDASH NETWORK\Desktop\ALL DATA\MANUS RESTORE\frontend"
+eas build --platform android --profile preview
+
 # Manu's Resto Manager (MVP)
 
 Expo + React Native (JavaScript/JSX) + Expo Router. The app sends restaurant data to the Express API backed by MongoDB. The API base URL is centralized in `src/config/backend.ts`; by default it is `https://manu-ltx7.onrender.com/api`.
@@ -49,7 +52,9 @@ Set `EXPO_PUBLIC_API_URL` to the API root if it differs from the default (includ
 - `POST /expenses`, `PUT /expenses/:id`, `DELETE /expenses/:id`, `GET /reports?from=&to=`
 - `PUT /sales/:id/date` updates the sale date together with its payment, ledger, and stock-movement dates.
 
-List responses may be a raw array or an object keyed by the resource name (or `data`). Single-record responses may be the record itself, under the resource name, or under `data`. Reports should provide the fields consumed by the Reports screen: totals/counts, `byMethod`, `topProducts`, and `expList`. Sale requests include `idempotencyKey`, `items`, `customerId`, `payments`, and `allowOverLimit`; manual dated sales also include `createdAt` as a Unix timestamp in milliseconds. Product requests include `imageUrl`.
+List responses may be a raw array or an object keyed by the resource name (or `data`). Single-record responses may be the record itself, under the resource name, or under `data`. Reports should provide the fields consumed by the Reports screen: totals/counts, `byMethod`, `topProducts`, and `expList`. Sale requests include `idempotencyKey`, `items`, `customerId`, `payments`, and `allowOverLimit`; manual dated sales also include
+
+`createdAt` as a Unix timestamp in milliseconds. Product requests include `imageUrl`.
 
 The matching Express/MongoDB backend now lives in `../backend`; see its README for startup, MongoDB transaction requirements, and deployment configuration. The app does not connect to MongoDB directly; database credentials stay on the server.
 

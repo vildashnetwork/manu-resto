@@ -87,6 +87,62 @@ function providerError(provider, status) {
   return error;
 }
 
+function responseText(content) {
+  if (typeof content === 'string') return content.trim();
+  if (!Array.isArray(content)) return '';
+  return content
+    .map((part) => (typeof part === 'string' ? part : (part?.type === 'text' && typeof part.text === 'string' ? part.text : '')))
+    .filter(Boolean)
+    .join('\n')
+    .trim();
+}
+
+async function requestAssistantMessage(provider, messages, includeTools = true) {
+  let response;
+  try {
+    response = await fetch(provider.endpoint, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${provider.apiKey}`,
+        'Content-Type': 'application/json',
+        ...(provider.id === 'openrouter' ? {
+          'X-Title': "Manu's Resto Manager",
+          ...(process.env.OPENROUTER_SITE_URL ? { 'HTTP-Referer': process.env.OPENROUTER_SITE_URL } : {}),
+        } : {}),
+      },
+      body: JSON.stringify({
+        model: provider.model,
+        messages,
+        ...(includeTools ? { tools: AI_TOOLS, tool_choice: 'auto' } : {}),
+        temperature: 0.35,
+        max_tokens: 1400,
+      }),
+      signal: AbortSignal.timeout(45_000),
+    });
+  } catch (cause) {
+    const error = new Error(`ManuAI could not reach ${provider.name}. Please try again or choose another provider.`);
+    error.status = 502;
+    error.expose = true;
+    error.cause = cause;
+    throw error;
+  }
+  if (!response.ok) {
+    console.error(`${provider.name} request failed (HTTP ${response.status}).`);
+    throw providerError(provider, response.status);
+  }
+  let payload;
+  try {
+    payload = await response.json();
+  } catch (cause) {
+    const error = new Error(`${provider.name} returned an invalid response. Please try again.`);
+    error.status = 502;
+    error.expose = true;
+    error.cause = cause;
+    throw error;
+  }
+  return payload.choices?.[0]?.message || null;
+}
+
 const periodSchema = {
   type: 'string',
   enum: ['today', 'yesterday', '7_days', '30_days', 'all'],
@@ -435,7 +491,7 @@ export async function runBusinessTool(name, args = {}) {
   throw new Error(`Unsupported ManuAI data tool: ${name}`);
 }
 
-export async function askManuAI(messages, providerId = 'openrouter') {
+async function askWithProvider(messages, providerId) {
   const provider = providerConfig(providerId);
   const context = [...messages];
   const usedTools = new Set();
@@ -444,66 +500,36 @@ export async function askManuAI(messages, providerId = 'openrouter') {
   context.unshift({ role: 'system', content: systemPrompt });
 
   for (let turn = 0; turn < 6; turn += 1) {
-    let response;
-    try {
-      response = await fetch(provider.endpoint, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${provider.apiKey}`,
-          'Content-Type': 'application/json',
-          ...(providerId === 'openrouter' ? {
-            'X-Title': "Manu's Resto Manager",
-            ...(process.env.OPENROUTER_SITE_URL ? { 'HTTP-Referer': process.env.OPENROUTER_SITE_URL } : {}),
-          } : {}),
-        },
-        body: JSON.stringify({
-          model: provider.model,
-          messages: context,
-          tools: AI_TOOLS,
-          tool_choice: 'auto',
-          temperature: 0.35,
-          max_tokens: 1400,
-        }),
-        signal: AbortSignal.timeout(45_000),
-      });
-    } catch (cause) {
-      const error = new Error(`ManuAI could not reach ${provider.name}. Please try again or choose another provider.`);
-      error.status = 502;
-      error.expose = true;
-      error.cause = cause;
-      throw error;
-    }
-    if (!response.ok) {
-      console.error(`${provider.name} request failed (HTTP ${response.status}).`);
-      throw providerError(provider, response.status);
-    }
-    let payload;
-    try {
-      payload = await response.json();
-    } catch (cause) {
-      const error = new Error(`${provider.name} returned an invalid response. Please try again.`);
-      error.status = 502;
-      error.expose = true;
-      error.cause = cause;
-      throw error;
-    }
-    const assistant = payload.choices?.[0]?.message;
+    let assistant = await requestAssistantMessage(provider, context);
     if (!assistant) {
-      const error = new Error(`${provider.name} returned an empty response.`);
-      error.status = 502;
-      error.expose = true;
-      throw error;
-    }
-    const calls = assistant.tool_calls || [];
-    if (!calls.length) {
-      const content = typeof assistant.content === 'string' ? assistant.content.trim() : '';
-      if (!content) {
-        const error = new Error('ManuAI returned an empty answer. Please rephrase your question.');
+      assistant = await requestAssistantMessage(provider, [
+        ...context,
+        { role: 'system', content: 'Your previous response was empty. Give a clear, concise answer to the user using the conversation and any tool results already provided. Do not call tools.' },
+      ], false);
+      if (!assistant) {
+        const error = new Error(`${provider.name} could not produce an answer. Please try again or choose another provider below.`);
         error.status = 502;
         error.expose = true;
         throw error;
       }
-      return { content, sources: [...usedTools], charts };
+    }
+    const calls = assistant.tool_calls || [];
+    if (!calls.length) {
+      let content = responseText(assistant.content);
+      if (!content) {
+        const retry = await requestAssistantMessage(provider, [
+          ...context,
+          { role: 'system', content: 'Your previous response was empty. Give a clear, concise answer to the user using the conversation and any tool results already provided. Do not call tools.' },
+        ], false);
+        content = responseText(retry?.content);
+      }
+      if (!content) {
+        const error = new Error(`${provider.name} returned no answer. Please try again or choose another provider below.`);
+        error.status = 502;
+        error.expose = true;
+        throw error;
+      }
+      return { content, sources: [...usedTools], charts, provider: providerId };
     }
 
     const callsToRun = calls.slice(0, 5);
@@ -536,6 +562,32 @@ export async function askManuAI(messages, providerId = 'openrouter') {
   const error = new Error('ManuAI needed too many data lookups to answer. Please narrow the question and try again.');
   error.status = 502;
   error.expose = true;
+  throw error;
+}
+
+export async function askManuAI(messages, providerId = 'openrouter') {
+  const configuredProviders = getAIProviders()
+    .filter((provider) => provider.configured && provider.id !== providerId)
+    .map((provider) => provider.id);
+  const providerOrder = [providerId, ...configuredProviders];
+  let lastError;
+
+  for (let index = 0; index < providerOrder.length; index += 1) {
+    const currentProvider = providerOrder[index];
+    try {
+      return await askWithProvider(messages, currentProvider);
+    } catch (error) {
+      lastError = error;
+      if (index < providerOrder.length - 1) {
+        console.warn(`ManuAI provider ${currentProvider} failed; trying the next configured provider.`);
+      }
+    }
+  }
+
+  const error = new Error('ManuAI is temporarily unable to connect to its AI services. Please try again shortly. Quick answers are still available for live business data.');
+  error.status = 503;
+  error.expose = true;
+  error.cause = lastError;
   throw error;
 }
 

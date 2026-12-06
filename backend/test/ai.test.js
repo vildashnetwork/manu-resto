@@ -53,7 +53,7 @@ test('ManuAI chart data groups sales, cash, and expenses by local business day',
   });
 });
 
-test('ManuAI explains invalid OpenRouter model configuration without hiding the failure', async () => {
+test('ManuAI reports unavailable AI services without exposing raw provider errors', async () => {
   const previous = {
     fetch: globalThis.fetch,
     apiKey: process.env.OPENROUTER_API_KEY,
@@ -64,7 +64,7 @@ test('ManuAI explains invalid OpenRouter model configuration without hiding the 
   globalThis.fetch = async () => new Response('', { status: 404 });
 
   try {
-    await assert.rejects(askManuAI([]), /Check OPENROUTER_MODEL/);
+    await assert.rejects(askManuAI([]), /Quick answers are still available/);
   } finally {
     globalThis.fetch = previous.fetch;
     if (previous.apiKey === undefined) delete process.env.OPENROUTER_API_KEY;
@@ -136,10 +136,144 @@ test('ManuAI quota errors tell the user to switch providers', async () => {
   globalThis.fetch = async () => new Response('', { status: 402 });
 
   try {
-    await assert.rejects(askManuAI([], 'groq'), /choose another provider/i);
+    await assert.rejects(askManuAI([], 'groq'), /Quick answers are still available/);
   } finally {
     globalThis.fetch = previous.fetch;
     if (previous.apiKey === undefined) delete process.env.GROQ_API_KEY;
     else process.env.GROQ_API_KEY = previous.apiKey;
+  }
+});
+
+test('ManuAI automatically switches to another configured provider when the selected one is unavailable', async () => {
+  const keys = ['GOOGLE_AI_API_KEY', 'OPENROUTER_API_KEY', 'GROQ_API_KEY'];
+  const previous = {
+    fetch: globalThis.fetch,
+    env: Object.fromEntries(keys.map((key) => [key, process.env[key]])),
+  };
+  process.env.GOOGLE_AI_API_KEY = 'test-google-key';
+  process.env.OPENROUTER_API_KEY = 'test-openrouter-key';
+  delete process.env.GROQ_API_KEY;
+  const calls = [];
+  globalThis.fetch = async (url) => {
+    calls.push(url);
+    if (url.includes('generativelanguage.googleapis.com')) return new Response('', { status: 503 });
+    return new Response(JSON.stringify({ choices: [{ message: { content: 'ManuAI answer from backup.' } }] }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  };
+
+  try {
+    const answer = await askManuAI([{ role: 'user', content: 'How much did we sell?' }], 'google');
+    assert.equal(answer.content, 'ManuAI answer from backup.');
+    assert.equal(answer.provider, 'openrouter');
+    assert.deepEqual(calls, [
+      'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
+      'https://openrouter.ai/api/v1/chat/completions',
+    ]);
+  } finally {
+    globalThis.fetch = previous.fetch;
+    for (const [key, value] of Object.entries(previous.env)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
+
+test('ManuAI uses a friendly fallback notice only after every configured provider fails', async () => {
+  const keys = ['GOOGLE_AI_API_KEY', 'OPENROUTER_API_KEY', 'GROQ_API_KEY'];
+  const previous = {
+    fetch: globalThis.fetch,
+    env: Object.fromEntries(keys.map((key) => [key, process.env[key]])),
+  };
+  process.env.GOOGLE_AI_API_KEY = 'test-google-key';
+  process.env.OPENROUTER_API_KEY = 'test-openrouter-key';
+  delete process.env.GROQ_API_KEY;
+  globalThis.fetch = async () => new Response('', { status: 503 });
+
+  try {
+    await assert.rejects(
+      askManuAI([{ role: 'user', content: 'How much did we sell?' }], 'google'),
+      (error) => {
+        assert.match(error.message, /ManuAI is temporarily unable to connect/);
+        assert.match(error.message, /Quick answers are still available/);
+        assert.doesNotMatch(error.message, /Google AI|OpenRouter|HTTP 503/);
+        return true;
+      },
+    );
+  } finally {
+    globalThis.fetch = previous.fetch;
+    for (const [key, value] of Object.entries(previous.env)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
+
+test('ManuAI renders text content blocks returned by compatible providers', async () => {
+  const previous = {
+    fetch: globalThis.fetch,
+    apiKey: process.env.GOOGLE_AI_API_KEY,
+  };
+  process.env.GOOGLE_AI_API_KEY = 'test-google-key';
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    choices: [{ message: { content: [{ type: 'text', text: '**Today** looks good.' }] } }],
+  }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+
+  try {
+    const answer = await askManuAI([{ role: 'user', content: 'How is business?' }], 'google');
+    assert.equal(answer.content, '**Today** looks good.');
+  } finally {
+    globalThis.fetch = previous.fetch;
+    if (previous.apiKey === undefined) delete process.env.GOOGLE_AI_API_KEY;
+    else process.env.GOOGLE_AI_API_KEY = previous.apiKey;
+  }
+});
+
+test('ManuAI retries an empty provider response and reports a useful error if it stays empty', async () => {
+  const previous = {
+    fetch: globalThis.fetch,
+    apiKey: process.env.GOOGLE_AI_API_KEY,
+  };
+  process.env.GOOGLE_AI_API_KEY = 'test-google-key';
+  let callCount = 0;
+  globalThis.fetch = async (_url, options) => {
+    callCount += 1;
+    const request = JSON.parse(options.body);
+    if (callCount === 1) {
+      return new Response(JSON.stringify({ choices: [{ message: { content: '' } }] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    assert.equal(request.tools, undefined);
+    return new Response(JSON.stringify({ choices: [{ message: { content: 'Here is the answer.' } }] }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  };
+
+  try {
+    const answer = await askManuAI([{ role: 'user', content: 'How is business?' }], 'google');
+    assert.equal(answer.content, 'Here is the answer.');
+    assert.equal(callCount, 2);
+
+    callCount = 0;
+    globalThis.fetch = async () => {
+      callCount += 1;
+      return new Response(JSON.stringify({ choices: [{ message: { content: '' } }] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    };
+    await assert.rejects(
+      askManuAI([{ role: 'user', content: 'How is business?' }], 'google'),
+      /try again or choose another provider/i,
+    );
+    assert.equal(callCount, 2);
+  } finally {
+    globalThis.fetch = previous.fetch;
+    if (previous.apiKey === undefined) delete process.env.GOOGLE_AI_API_KEY;
+    else process.env.GOOGLE_AI_API_KEY = previous.apiKey;
   }
 });

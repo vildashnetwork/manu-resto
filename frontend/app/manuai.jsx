@@ -259,6 +259,7 @@ export default function ManuAI() {
         result.assistantMessage,
       ]);
       setThreadId(result.thread.id);
+      setSelectedProvider(result.thread.provider || selectedProvider);
       setReplyTo(null);
       await reloadThreads();
     } catch (error) {
@@ -420,6 +421,9 @@ export default function ManuAI() {
           <View style={s.sendError}>
             <Ionicons name="alert-circle-outline" size={17} color={C.danger} />
             <Text style={s.sendErrorText}>{sendError}</Text>
+            <Pressable onPress={() => setQuickAnswersOpen(true)} accessibilityRole="button" style={s.quickAnswersErrorLink}>
+              <Text style={s.quickAnswersErrorText}>View live answers without AI</Text>
+            </Pressable>
           </View>
         ) : null}
 
@@ -452,7 +456,7 @@ export default function ManuAI() {
             </Pressable>
           </View>
           <View style={s.providerPickerHeader}>
-            <Text style={s.providerPickerLabel}>AI PROVIDER</Text>
+            <Text style={s.providerPickerLabel}>MANUAI TRAINER</Text>
             <Text style={s.providerPickerHint}>{currentProvider ? currentProvider.model : 'Choose an enabled provider'}</Text>
           </View>
           {providersError ? (
@@ -586,6 +590,8 @@ const s = StyleSheet.create({
 
   sendError: { flexDirection: 'row', alignItems: 'flex-start', gap: 7, marginHorizontal: 12, marginBottom: 6, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 12, backgroundColor: C.dangerTint },
   sendErrorText: { flex: 1, color: C.danger, fontSize: 12, lineHeight: 17 },
+  quickAnswersErrorLink: { position: 'absolute', right: 12, bottom: 7 },
+  quickAnswersErrorText: { color: C.accent, fontSize: 10, fontWeight: '800', textDecorationLine: 'underline' },
 
   composerArea: { paddingTop: 6, paddingHorizontal: 12, backgroundColor: C.bg },
   composer: { flexDirection: 'row', alignItems: 'flex-end', backgroundColor: C.surface, borderWidth: 1, borderColor: C.line, borderRadius: 26, paddingLeft: 8, paddingRight: 6, paddingVertical: 6 },

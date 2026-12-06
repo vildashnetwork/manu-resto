@@ -354,11 +354,12 @@ router.post('/ai/threads/:id/messages', asyncRoute(async (req, res) => {
     role: 'assistant',
     content: answer.content,
     replyTo: userMessage._id,
-    provider: providerId,
+    provider: answer.provider || providerId,
     sources: answer.sources,
     charts: answer.charts,
   }]);
   thread.preview = answer.content.replace(/\s+/g, ' ').slice(0, 160);
+  thread.provider = answer.provider || providerId;
   thread.updated_at = Date.now();
   await thread.save();
   res.status(201).json({

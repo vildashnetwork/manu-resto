@@ -1,36 +1,26 @@
 {
   "project_info": {
-    "project_number": "299437385188",
-    "project_id": "phibmat-a468d",
-    "storage_bucket": "phibmat-a468d.firebasestorage.app"
+    "project_number": "301389104654",
+    "project_id": "manu-35a97",
+    "storage_bucket": "manu-35a97.firebasestorage.app"
   },
   "client": [
     {
       "client_info": {
-        "mobilesdk_app_id": "1:299437385188:android:832f8cd99c8d579e3c53f1",
+        "mobilesdk_app_id": "1:301389104654:android:bf867c986648498d035e5f",
         "android_client_info": {
           "package_name": "com.manusresto.manager"
         }
       },
-      "oauth_client": [
-        {
-          "client_id": "299437385188-fo9obs181u9kt37jc79eg9gsruks2pf6.apps.googleusercontent.com",
-          "client_type": 3
-        }
-      ],
+      "oauth_client": [],
       "api_key": [
         {
-          "current_key": "AIzaSyDLYV1t30PCMTcdOdXFpS_izLnv8L0-7rs"
+          "current_key": "AIzaSyByOB1ypi0rN1e54h72e58sms8B7CsZhfs"
         }
       ],
       "services": {
         "appinvite_service": {
-          "other_platform_oauth_client": [
-            {
-              "client_id": "299437385188-fo9obs181u9kt37jc79eg9gsruks2pf6.apps.googleusercontent.com",
-              "client_type": 3
-            }
-          ]
+          "other_platform_oauth_client": []
         }
       }
     }

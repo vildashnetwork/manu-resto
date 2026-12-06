@@ -117,7 +117,7 @@ async function requestAssistantMessage(provider, messages, includeTools = true) 
         temperature: 0.35,
         max_tokens: 1400,
       }),
-      signal: AbortSignal.timeout(45_000),
+      signal: AbortSignal.timeout(15_000),
     });
   } catch (cause) {
     const error = new Error(`ManuAI could not reach ${provider.name}. Please try again or choose another provider.`);

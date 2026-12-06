@@ -112,7 +112,7 @@ test('ManuAI lists only provider configuration status and routes calls to each c
     for (const provider of expected) {
       assert.deepEqual(
         await askManuAI([{ role: 'user', content: 'Hello' }], provider.id),
-        { content: 'Provider response', sources: [], charts: [] },
+        { content: 'Provider response', sources: [], charts: [], provider: provider.id },
       );
     }
     assert.deepEqual(calls.map((call) => call.url), expected.map((provider) => provider.url));

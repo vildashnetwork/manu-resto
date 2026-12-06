@@ -41,11 +41,15 @@ test('notification emails send to every configured recipient and update history'
   };
   let sentEmail;
   let historyUpdate;
+  let createdNotification;
 
   Setting.findById = () => ({
     lean: async () => ({ adminEmail: 'admin@example.com', notifications: {}, expoPushTokens: [] }),
   });
-  Notification.create = async () => ({ _id: 'notification-id' });
+  Notification.create = async (value) => {
+    createdNotification = value;
+    return { _id: 'notification-id' };
+  };
   Notification.updateOne = async (...args) => { historyUpdate = args; };
   process.env.BREVO_API_KEY = 'test-key';
   process.env.BREVO_SENDER_EMAIL = 'sender@example.com';
@@ -60,6 +64,9 @@ test('notification emails send to every configured recipient and update history'
       sentEmail.to.map(({ email }) => email),
       ['admin@example.com', 'manuslegacy@gmail.com', 'vildashnetwork02@gmail.com'],
     );
+    assert.equal(createdNotification.recipient, 'admin@example.com, manuslegacy@gmail.com, vildashnetwork02@gmail.com');
+    assert.equal(createdNotification.htmlContent, sentEmail.htmlContent);
+    assert.match(createdNotification.htmlContent, /Test message/);
     assert.equal(historyUpdate[0]._id, 'notification-id');
     assert.equal(historyUpdate[1].$set.status, 'sent');
   } finally {

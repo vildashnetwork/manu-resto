@@ -102,6 +102,19 @@ export const AI_TOOLS = [
   {
     type: 'function',
     function: {
+      name: 'get_business_trend',
+      description: 'Get daily sales, cash collected, and expenses for a chart. Use this when the user asks for a chart, graph, curve, or trend.',
+      parameters: {
+        type: 'object',
+        properties: { period: { type: 'string', enum: ['7_days', '30_days'] } },
+        required: ['period'],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'get_recent_email_notifications',
       description: 'List recent notification emails and their delivery status.',
       parameters: {
@@ -143,6 +156,39 @@ function searchRegex(query) {
 
 function boundedLimit(value, fallback = 30, maximum = 100) {
   return Number.isSafeInteger(value) ? Math.min(maximum, Math.max(1, value)) : fallback;
+}
+
+function dateLabel(timestamp) {
+  return new Intl.DateTimeFormat('en', {
+    timeZone: TIME_ZONE,
+    month: 'short',
+    day: 'numeric',
+  }).format(new Date(timestamp));
+}
+
+export function buildBusinessTrend({ period, now = Date.now(), sales, payments, expenses }) {
+  const days = period === '7_days' ? 7 : period === '30_days' ? 30 : 0;
+  if (!days) throw new Error('Choose a supported chart period.');
+  const today = localDayStart(now);
+  const from = today - ((days - 1) * DAY);
+  const points = Array.from({ length: days }, (_, index) => {
+    const date = from + (index * DAY);
+    return { date, label: dateLabel(date), sales: 0, cashCollected: 0, expenses: 0 };
+  });
+  const pointByDay = new Map(points.map((point) => [point.date, point]));
+  for (const sale of sales) {
+    const point = pointByDay.get(localDayStart(sale.created_at));
+    if (point && sale.status === 'completed') point.sales += sale.total;
+  }
+  for (const payment of payments) {
+    const point = pointByDay.get(localDayStart(payment.created_at));
+    if (point && payment.status === 'ok' && payment.method === 'Cash') point.cashCollected += payment.amount;
+  }
+  for (const expense of expenses) {
+    const point = pointByDay.get(localDayStart(expense.created_at));
+    if (point) point.expenses += expense.amount;
+  }
+  return { type: 'business-trend', period, points };
 }
 
 async function businessSummary(period) {
@@ -294,6 +340,19 @@ export async function runBusinessTool(name, args = {}) {
       date: movement.created_at,
     }));
   }
+  if (name === 'get_business_trend') {
+    const period = args.period;
+    const { from, to } = resolvePeriod(period);
+    const [sales, payments, expenses] = await Promise.all([
+      Sale.find({ created_at: { $gte: from, $lte: to } })
+        .select('created_at total status').lean(),
+      Payment.find({ created_at: { $gte: from, $lte: to } })
+        .select('created_at method amount status').lean(),
+      Expense.find({ created_at: { $gte: from, $lte: to } })
+        .select('created_at amount').lean(),
+    ]);
+    return buildBusinessTrend({ period, sales, payments, expenses });
+  }
   if (name === 'get_recent_email_notifications') {
     const notifications = await Notification.find().sort({ created_at: -1 }).limit(boundedLimit(args.limit, 20, 50))
       .select('type subject message recipient status created_at').lean();
@@ -308,12 +367,14 @@ export async function askManuAI(messages) {
   if (!apiKey || !model) {
     const error = new Error('ManuAI is not configured. Set OPENROUTER_API_KEY and OPENROUTER_MODEL on the backend.');
     error.status = 503;
+    error.expose = true;
     throw error;
   }
 
   const context = [...messages];
   const usedTools = new Set();
-  const systemPrompt = `You are ManuAI, the friendly and practical business assistant for Manu's Resto. Answer in the user's language. Use the database tools for questions about this business; never invent business figures. Explain calculations in FCFA and distinguish sales revenue, actual cash received, other money payments, goods accepted as payment, and outstanding debt. Goods received to settle existing debt are stock, not cash sales. For advice, clearly separate observed data from your recommendation. If a customer search has multiple matches, ask which customer. Do not claim to change records; your tools are read-only. Keep private customer details limited to what is needed to answer the user's question. The business timezone is ${TIME_ZONE}.`;
+  const charts = [];
+  const systemPrompt = `You are ManuAI, the friendly and practical business assistant for Manu's Resto. Answer in the user's language and format assistant messages with clear Markdown headings, short paragraphs, lists, and tables where useful. Use the database tools for questions about this business; never invent business figures. Explain calculations in FCFA and distinguish sales revenue, actual cash received, other money payments, goods accepted as payment, and outstanding debt. Goods received to settle existing debt are stock, not cash sales. For advice, clearly separate observed data from your recommendation. If a customer search has multiple matches, ask which customer. Do not claim to change records; your tools are read-only. For requests for a chart, graph, curve, or trend, call get_business_trend and summarize the chart data accurately. Keep private customer details limited to what is needed to answer the user's question. The business timezone is ${TIME_ZONE}.`;
   context.unshift({ role: 'system', content: systemPrompt });
 
   for (let turn = 0; turn < 6; turn += 1) {
@@ -340,21 +401,40 @@ export async function askManuAI(messages) {
     } catch (cause) {
       const error = new Error('ManuAI could not reach OpenRouter. Please try again.');
       error.status = 502;
+      error.expose = true;
       error.cause = cause;
       throw error;
     }
     if (!response.ok) {
-      const error = new Error(response.status === 429
-        ? 'ManuAI is busy right now. Please try again shortly.'
-        : 'OpenRouter could not complete this response. Check the backend model configuration and try again.');
+      console.error(`OpenRouter request failed (HTTP ${response.status}).`);
+      const publicMessages = {
+        400: 'OpenRouter rejected this model request. Check that the selected model supports tool calling.',
+        401: 'OpenRouter rejected the backend API key. Replace OPENROUTER_API_KEY with a valid key.',
+        402: 'The OpenRouter account has insufficient credits. Add credits and try again.',
+        404: 'OpenRouter could not find the configured model. Check OPENROUTER_MODEL.',
+        429: 'ManuAI is busy right now. Please try again shortly.',
+      };
+      const error = new Error(publicMessages[response.status]
+        || 'OpenRouter is temporarily unavailable. Please try again shortly.');
       error.status = response.status === 429 ? 429 : 502;
+      error.expose = true;
       throw error;
     }
-    const payload = await response.json();
+    let payload;
+    try {
+      payload = await response.json();
+    } catch (cause) {
+      const error = new Error('OpenRouter returned an invalid response. Please try again.');
+      error.status = 502;
+      error.expose = true;
+      error.cause = cause;
+      throw error;
+    }
     const assistant = payload.choices?.[0]?.message;
     if (!assistant) {
       const error = new Error('OpenRouter returned an empty response.');
       error.status = 502;
+      error.expose = true;
       throw error;
     }
     const calls = assistant.tool_calls || [];
@@ -363,9 +443,10 @@ export async function askManuAI(messages) {
       if (!content) {
         const error = new Error('ManuAI returned an empty answer. Please rephrase your question.');
         error.status = 502;
+        error.expose = true;
         throw error;
       }
-      return { content, sources: [...usedTools] };
+      return { content, sources: [...usedTools], charts };
     }
 
     context.push(assistant);
@@ -384,6 +465,7 @@ export async function askManuAI(messages) {
         result = { error: error.message || 'The requested data could not be loaded.' };
       }
       usedTools.add(name);
+      if (name === 'get_business_trend' && !result.error) charts.push(result);
       context.push({
         role: 'tool',
         tool_call_id: call.id,
@@ -395,6 +477,7 @@ export async function askManuAI(messages) {
 
   const error = new Error('ManuAI needed too many data lookups to answer. Please narrow the question and try again.');
   error.status = 502;
+  error.expose = true;
   throw error;
 }
 

@@ -112,10 +112,18 @@ async function sendEmail({ recipient, subject, message, type }) {
   }
   const recipients = [...new Set((Array.isArray(recipient) ? recipient : [recipient]).filter(Boolean))];
   if (!recipients.length) throw new Error('No notification recipient is configured in Settings.');
+  const htmlContent = renderNotificationEmail({ subject, message, type });
 
   let notification = null;
   try {
-    notification = await Notification.create({ type, subject, message, recipient, status: 'sending' });
+    notification = await Notification.create({
+      type,
+      subject,
+      message,
+      htmlContent,
+      recipient: recipients.join(', '),
+      status: 'sending',
+    });
   } catch (error) {
     console.error('Could not create the email notification history record:', error.message || error);
   }
@@ -144,7 +152,7 @@ async function sendEmail({ recipient, subject, message, type }) {
             to: recipients.map((email) => ({ email })),
             subject,
             textContent: message,
-            htmlContent: renderNotificationEmail({ subject, message, type }),
+            htmlContent,
           }),
           signal: AbortSignal.timeout(15_000),
         });

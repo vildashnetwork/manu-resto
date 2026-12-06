@@ -1,13 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  ActivityIndicator, Alert, FlatList, Keyboard, KeyboardAvoidingView, Modal, Platform,
+  ActivityIndicator, Alert, FlatList, KeyboardAvoidingView, Modal, Platform,
   Pressable, ScrollView, StyleSheet, Text, TextInput, View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   Btn, Empty, useLoad, screenStyle,
 } from '../src/components/ui';
+import AIMessageContent from '../src/components/AIMessageContent';
 import {
   createAIThread, deleteAIThread, getAIThread, getAIThreads, sendAIMessage,
 } from '../src/api/repo';
@@ -22,6 +24,7 @@ const SOURCE_LABELS = {
   get_sales: 'Sales records',
   get_expenses: 'Expense records',
   get_stock_movements: 'Stock movements',
+  get_business_trend: 'Business trend',
   get_recent_email_notifications: 'Email notifications',
 };
 
@@ -29,6 +32,7 @@ const STARTERS = [
   'How much cash did we collect today?',
   'Which customers still owe us?',
   'What drinks are low in stock?',
+  'Show me a chart of sales and cash for the last 7 days.',
   'Summarize this month’s sales and expenses.',
 ];
 
@@ -56,7 +60,9 @@ export default function ManuAI() {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState('');
   const listRef = useRef(null);
+  const insets = useSafeAreaInsets();
 
   const currentThread = (threads || []).find((thread) => thread.id === threadId);
 
@@ -141,8 +147,8 @@ export default function ManuAI() {
   async function send(text = draft) {
     const content = text.trim();
     if (!content || sending) return;
-    Keyboard.dismiss();
     setSending(true);
+    setSendError('');
     setDraft('');
     const temporaryId = `local-${uid()}`;
     const temporaryUserMessage = {
@@ -172,7 +178,7 @@ export default function ManuAI() {
     } catch (error) {
       setMessages((current) => current.filter((message) => message.id !== temporaryId));
       setDraft(content);
-      Alert.alert('ManuAI could not answer', error.message || String(error));
+      setSendError(error.message || String(error));
     } finally {
       setSending(false);
     }
@@ -191,7 +197,9 @@ export default function ManuAI() {
                 <Text numberOfLines={2} style={s.quoteText}>{repliedMessage.content}</Text>
               </View>
             ) : null}
-            <Text selectable style={[s.messageText, mine && { color: '#fff' }]}>{item.content}</Text>
+            {mine
+              ? <Text selectable style={[s.messageText, { color: '#fff' }]}>{item.content}</Text>
+              : <AIMessageContent content={item.content} charts={item.charts || []} />}
             <Text style={[s.messageTime, mine && { color: 'rgba(255,255,255,0.65)' }]}>{fmtDateTime(item.created_at)}</Text>
           </View>
           {!mine && item.sources?.length ? (
@@ -204,7 +212,7 @@ export default function ManuAI() {
   }
 
   return (
-    <KeyboardAvoidingView style={screenStyle} behavior={Platform.OS === 'ios' ? 'padding' : undefined} keyboardVerticalOffset={Platform.OS === 'ios' ? 88 : 0}>
+    <KeyboardAvoidingView style={screenStyle} behavior={Platform.OS === 'ios' ? 'padding' : 'height'} keyboardVerticalOffset={0}>
       <View style={s.page}>
         <View style={s.chatToolbar}>
           <View style={{ flex: 1 }}>
@@ -227,8 +235,10 @@ export default function ManuAI() {
             data={messages}
             keyExtractor={(item) => item.id}
             renderItem={renderMessage}
-            contentContainerStyle={s.messageList}
+            contentContainerStyle={[s.messageList, { flexGrow: 1 }]}
             keyboardShouldPersistTaps="handled"
+            keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
+            onContentSizeChange={() => listRef.current?.scrollToEnd({ animated: true })}
             showsVerticalScrollIndicator={false}
           />
         ) : (
@@ -269,16 +279,25 @@ export default function ManuAI() {
           </View>
         ) : null}
 
+        {sendError ? (
+          <View style={s.sendError}>
+            <Ionicons name="alert-circle-outline" size={17} color={colors.danger} />
+            <Text style={s.sendErrorText}>{sendError}</Text>
+          </View>
+        ) : null}
+
+        <View style={[s.composerArea, { paddingBottom: Math.max(insets.bottom, 8) }]}>
         <View style={s.composer}>
           <TextInput
             value={draft}
             onChangeText={setDraft}
-            placeholder="Ask ManuAI anything about your business…"
+            placeholder="Message ManuAI…"
             placeholderTextColor={colors.faint}
             multiline
             maxLength={4000}
             editable={!sending}
             onSubmitEditing={() => send()}
+            blurOnSubmit={false}
             style={s.input}
           />
           <Pressable
@@ -292,6 +311,7 @@ export default function ManuAI() {
           </Pressable>
         </View>
         <Text style={s.disclaimer}>ManuAI uses your business records to answer. Verify important decisions against the original records.</Text>
+        </View>
       </View>
 
       <Modal visible={historyOpen} transparent animationType="slide" onRequestClose={() => setHistoryOpen(false)}>
@@ -366,10 +386,13 @@ const s = StyleSheet.create({
   replyPreview: { flexDirection: 'row', alignItems: 'center', gap: 8, marginHorizontal: 13, marginBottom: 6, padding: 10, borderLeftWidth: 3, borderLeftColor: colors.gold, backgroundColor: '#fff', borderRadius: 10 },
   replyLabel: { color: colors.forest, fontSize: 11, fontWeight: '800' },
   replyText: { color: colors.muted, fontSize: 12, marginTop: 2 },
-  composer: { flexDirection: 'row', alignItems: 'flex-end', gap: 9, marginHorizontal: 12, padding: 8, backgroundColor: '#fff', borderRadius: 20, borderWidth: 1, borderColor: colors.line, ...shadow },
+  composerArea: { paddingTop: 4, paddingHorizontal: 10, backgroundColor: colors.cream },
+  composer: { flexDirection: 'row', alignItems: 'flex-end', gap: 9, padding: 8, backgroundColor: '#fff', borderRadius: 20, borderWidth: 1, borderColor: colors.line, ...shadow },
   input: { flex: 1, maxHeight: 120, minHeight: 40, paddingHorizontal: 9, paddingVertical: 9, color: colors.ink, fontSize: 15, lineHeight: 20 },
   sendButton: { width: 40, height: 40, borderRadius: 15, backgroundColor: colors.forest, alignItems: 'center', justifyContent: 'center' },
   disclaimer: { color: colors.faint, fontSize: 10, textAlign: 'center', paddingHorizontal: 16, paddingTop: 6, paddingBottom: Platform.OS === 'ios' ? 5 : 9 },
+  sendError: { flexDirection: 'row', alignItems: 'flex-start', gap: 7, marginHorizontal: 13, marginTop: 5, paddingHorizontal: 10, paddingVertical: 8, borderRadius: 10, backgroundColor: colors.dangerTint },
+  sendErrorText: { flex: 1, color: colors.danger, fontSize: 11, lineHeight: 16 },
   modalOverlay: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(10,20,14,0.45)' },
   historySheet: { maxHeight: '85%', paddingHorizontal: 18, paddingTop: 10, paddingBottom: 25, borderTopLeftRadius: 24, borderTopRightRadius: 24, backgroundColor: colors.cream },
   historyHeader: { flexDirection: 'row', alignItems: 'center', paddingVertical: 12, marginBottom: 8 },

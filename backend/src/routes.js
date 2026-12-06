@@ -297,6 +297,11 @@ router.post('/ai/threads/:id/messages', asyncRoute(async (req, res) => {
     content,
     replyTo,
   }]);
+  const previousThread = {
+    title: thread.title,
+    preview: thread.preview,
+    updated_at: thread.updated_at,
+  };
   const now = Date.now();
   if (thread.title === 'New chat') thread.title = content.replace(/\s+/g, ' ').slice(0, 64);
   thread.preview = content.replace(/\s+/g, ' ').slice(0, 160);
@@ -313,13 +318,28 @@ router.post('/ai/threads/:id/messages', asyncRoute(async (req, res) => {
       content: `Replying to this earlier message: "${quotedMessage.content.slice(0, 1000)}"\n\n${last.content}`,
     };
   }
-  const answer = await askManuAI(modelMessages);
+  let answer;
+  try {
+    answer = await askManuAI(modelMessages);
+  } catch (error) {
+    try {
+      await AIMessage.deleteOne({ _id: userMessage._id });
+      thread.title = previousThread.title;
+      thread.preview = previousThread.preview;
+      thread.updated_at = previousThread.updated_at;
+      await thread.save();
+    } catch (cleanupError) {
+      console.error('Could not roll back a failed ManuAI message:', cleanupError);
+    }
+    throw error;
+  }
   const [assistantMessage] = await AIMessage.create([{
     threadId: thread._id,
     role: 'assistant',
     content: answer.content,
     replyTo: userMessage._id,
     sources: answer.sources,
+    charts: answer.charts,
   }]);
   thread.preview = answer.content.replace(/\s+/g, ' ').slice(0, 160);
   thread.updated_at = Date.now();

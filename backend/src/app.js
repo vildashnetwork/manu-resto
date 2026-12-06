@@ -37,7 +37,7 @@ app.use((error, req, res, next) => {
   const status = Number.isInteger(error.status) ? error.status : 500;
   if (status >= 500) console.error(error);
   return res.status(status).json({
-    message: status >= 500 ? 'An unexpected server error occurred.' : error.message,
+    message: status >= 500 && !error.expose ? 'An unexpected server error occurred.' : error.message,
     ...(error.code ? { code: error.code } : {}),
     ...(error.details ? { details: error.details } : {}),
   });

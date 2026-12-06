@@ -117,6 +117,7 @@ const notificationSchema = new Schema({
   type: { type: String, required: true },
   subject: { type: String, required: true },
   message: { type: String, required: true },
+  htmlContent: { type: String, default: '' },
   recipient: { type: String, required: true },
   status: { type: String, enum: ['sending', 'sent', 'failed'], default: 'sending', index: true },
   error: { type: String, default: null },
@@ -137,6 +138,7 @@ const aiMessageSchema = new Schema({
   content: { type: String, required: true },
   replyTo: { type: Schema.Types.ObjectId, ref: 'AIMessage', default: null },
   sources: { type: [String], default: [] },
+  charts: { type: [Schema.Types.Mixed], default: [] },
   created_at: { type: Number, default: Date.now, index: true },
 }, options);
 

@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
-import Markdown from 'react-native-markdown-display';
 import Svg, { Circle, Line, Path, Text as SvgText } from 'react-native-svg';
 import { fcfa } from '../utils';
 import { colors, radius } from '../theme';
@@ -110,39 +109,18 @@ function BusinessTrendChart({ chart }) {
   );
 }
 
-const markdownStyles = StyleSheet.create({
-  body: { color: colors.ink, fontSize: 14, lineHeight: 21 },
-  paragraph: { marginTop: 0, marginBottom: 9, color: colors.ink, lineHeight: 21 },
-  heading1: { color: colors.forest, fontSize: 20, fontWeight: '900', marginTop: 7, marginBottom: 8 },
-  heading2: { color: colors.forest, fontSize: 17, fontWeight: '900', marginTop: 8, marginBottom: 6 },
-  heading3: { color: colors.forest, fontSize: 15, fontWeight: '800', marginTop: 7, marginBottom: 5 },
-  strong: { color: colors.ink, fontWeight: '900' },
-  em: { fontStyle: 'italic' },
-  bullet_list: { marginTop: 1, marginBottom: 8 },
-  ordered_list: { marginTop: 1, marginBottom: 8 },
-  list_item: { marginVertical: 2 },
-  blockquote: { backgroundColor: colors.cream, borderLeftColor: colors.gold, borderLeftWidth: 3, paddingHorizontal: 10, paddingVertical: 5, marginLeft: 0 },
-  code_inline: { color: colors.forest, backgroundColor: colors.forestTint, borderRadius: 4, paddingHorizontal: 4 },
-  code_block: { color: colors.ink, backgroundColor: colors.cream, borderRadius: radius.sm, padding: 10 },
-  fence: { color: colors.ink, backgroundColor: colors.cream, borderRadius: radius.sm, padding: 10 },
-  table: { borderWidth: 1, borderColor: colors.line, marginVertical: 8 },
-  th: { backgroundColor: colors.forestTint, padding: 6, color: colors.forest, fontWeight: '800' },
-  td: { padding: 6, borderTopWidth: 1, borderColor: colors.line },
-  tr: { borderBottomWidth: 1, borderColor: colors.line },
-  link: { color: colors.forestMid, textDecorationLine: 'underline' },
-  hr: { backgroundColor: colors.line, height: 1, marginVertical: 8 },
-});
-
 export default function AIMessageContent({ content, charts = [] }) {
   return (
     <View style={{ width: '100%' }}>
-      <Markdown style={markdownStyles}>{content}</Markdown>
+      {/* Render directly with React Native Text; markdown-it pulls in Node's punycode module, which Metro cannot bundle. */}
+      <Text selectable style={styles.messageText}>{content}</Text>
       {charts.map((chart, index) => <BusinessTrendChart key={`${chart.type}-${index}`} chart={chart} />)}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
+  messageText: { color: colors.ink, fontSize: 14, lineHeight: 21 },
   chartCard: { borderWidth: 1, borderColor: colors.line, backgroundColor: '#fff', borderRadius: radius.md, padding: 12, marginTop: 10, marginBottom: 8 },
   chartHeading: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   chartTitle: { color: colors.ink, fontSize: 14, fontWeight: '900' },

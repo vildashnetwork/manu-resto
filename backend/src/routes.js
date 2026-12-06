@@ -251,13 +251,19 @@ router.get('/ai/providers', asyncRoute(async (req, res) => {
 router.get('/ai/threads', asyncRoute(async (req, res) => {
   const threads = await AIThread.find().sort({ updated_at: -1 }).limit(100)
     .select('title preview provider created_at updated_at').lean();
-  res.json({ threads: threads.map((thread) => ({ ...thread, id: String(thread._id) })) });
+  res.json({
+    threads: threads.map((thread) => ({
+      ...thread,
+      provider: thread.provider === 'groq' ? 'deploy' : thread.provider,
+      id: String(thread._id),
+    })),
+  });
 }));
 
 router.post('/ai/threads', asyncRoute(async (req, res) => {
   const providerId = typeof req.body.provider === 'string' ? req.body.provider : 'openrouter';
   const provider = getAIProviders().find((item) => item.id === providerId);
-  if (!provider) throw httpError(400, 'Choose OpenRouter, Groq, or Google AI.');
+  if (!provider) throw httpError(400, 'Choose OpenRouter, Deploy, or Google AI.');
   if (!provider.configured) throw httpError(503, `${provider.name} is not configured. Add ${provider.id === 'google' ? 'GOOGLE_AI_API_KEY' : `${provider.name.toUpperCase()}_API_KEY`} to the backend environment.`);
   const [thread] = await AIThread.create([{ title: 'New chat', preview: '', provider: providerId }]);
   res.status(201).json({ thread: { ...thread.toObject(), id: String(thread._id) } });
@@ -269,7 +275,7 @@ router.get('/ai/threads/:id', asyncRoute(async (req, res) => {
   if (!thread) throw httpError(404, 'Chat not found.');
   const messages = await AIMessage.find({ threadId: thread._id }).sort({ created_at: 1, _id: 1 }).limit(200).lean();
   res.json({
-    thread: { ...thread, id: String(thread._id) },
+    thread: { ...thread, provider: thread.provider === 'groq' ? 'deploy' : thread.provider, id: String(thread._id) },
     messages: messages.map((message) => ({ ...message, id: String(message._id), threadId: String(message.threadId) })),
   });
 }));
@@ -289,9 +295,11 @@ router.post('/ai/threads/:id/messages', asyncRoute(async (req, res) => {
   if (content.length > 4000) throw httpError(400, 'Messages must be 4,000 characters or fewer.');
   const thread = await AIThread.findById(req.params.id);
   if (!thread) throw httpError(404, 'Chat not found.');
-  const providerId = typeof req.body.provider === 'string' ? req.body.provider : (thread.provider || 'openrouter');
+  const providerId = typeof req.body.provider === 'string'
+    ? req.body.provider
+    : (thread.provider === 'groq' ? 'deploy' : (thread.provider || 'openrouter'));
   if (!getAIProviders().some((provider) => provider.id === providerId)) {
-    throw httpError(400, 'Choose OpenRouter, Groq, or Google AI.');
+    throw httpError(400, 'Choose OpenRouter, Deploy, or Google AI.');
   }
 
   let replyTo = null;

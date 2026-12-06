@@ -22,13 +22,13 @@ const PROVIDERS = {
     defaultModel: 'z-ai/glm-5.4',
     endpoint: 'https://openrouter.ai/api/v1/chat/completions',
   },
-  groq: {
-    id: 'groq',
-    name: 'Groq',
-    apiKeyEnv: 'GROQ_API_KEY',
-    modelEnv: 'GROQ_MODEL',
-    defaultModel: 'openai/gpt-oss-120b',
-    endpoint: 'https://api.groq.com/openai/v1/chat/completions',
+  deploy: {
+    id: 'deploy',
+    name: 'Deploy',
+    apiKeyEnv: 'DEPLOY_API_KEY',
+    modelEnv: 'DEPLOY_MODEL',
+    defaultModel: 'deepseek-ai/deepseek-v4.1-flash-1017',
+    endpoint: 'https://api.deploy.com/api/v1/chat/completions',
   },
   google: {
     id: 'google',
@@ -52,7 +52,7 @@ export function getAIProviders() {
 function providerConfig(providerId) {
   const provider = PROVIDERS[providerId];
   if (!provider) {
-    const error = new Error('Choose OpenRouter, Groq, or Google AI.');
+    const error = new Error('Choose OpenRouter, Deploy, or Google AI.');
     error.status = 400;
     error.expose = true;
     throw error;

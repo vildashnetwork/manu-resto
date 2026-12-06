@@ -79,13 +79,13 @@ test('ManuAI lists only provider configuration status and routes calls to each c
     fetch: globalThis.fetch,
     env: Object.fromEntries([
       'OPENROUTER_API_KEY', 'OPENROUTER_MODEL', 'OPENROUTER_SITE_URL',
-      'GROQ_API_KEY', 'GROQ_MODEL',
+      'DEPLOY_API_KEY', 'DEPLOY_MODEL',
       'GOOGLE_AI_API_KEY', 'GOOGLE_AI_MODEL',
     ].map((key) => [key, process.env[key]])),
   };
   const expected = [
     { id: 'openrouter', key: 'OPENROUTER_API_KEY', modelKey: 'OPENROUTER_MODEL', model: 'test/openrouter-model', url: 'https://openrouter.ai/api/v1/chat/completions' },
-    { id: 'groq', key: 'GROQ_API_KEY', modelKey: 'GROQ_MODEL', model: 'test/groq-model', url: 'https://api.groq.com/openai/v1/chat/completions' },
+    { id: 'deploy', key: 'DEPLOY_API_KEY', modelKey: 'DEPLOY_MODEL', model: 'test/deploy-model', url: 'https://api.deploy.com/api/v1/chat/completions' },
     { id: 'google', key: 'GOOGLE_AI_API_KEY', modelKey: 'GOOGLE_AI_MODEL', model: 'test/google-model', url: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions' },
   ];
   const calls = [];
@@ -105,7 +105,7 @@ test('ManuAI lists only provider configuration status and routes calls to each c
     const listed = getAIProviders();
     assert.deepEqual(listed.map((provider) => [provider.id, provider.configured, provider.model]), [
       ['openrouter', true, expected[0].model],
-      ['groq', true, expected[1].model],
+      ['deploy', true, expected[1].model],
       ['google', true, expected[2].model],
     ]);
     assert.ok(!JSON.stringify(listed).includes('private-test-key'));
@@ -127,32 +127,32 @@ test('ManuAI lists only provider configuration status and routes calls to each c
   }
 });
 
-test('ManuAI quota errors tell the user to switch providers', async () => {
+test('ManuAI quota errors are hidden when all configured providers are exhausted', async () => {
   const previous = {
     fetch: globalThis.fetch,
-    apiKey: process.env.GROQ_API_KEY,
+    apiKey: process.env.DEPLOY_API_KEY,
   };
-  process.env.GROQ_API_KEY = 'test-groq-key';
+  process.env.DEPLOY_API_KEY = 'test-deploy-key';
   globalThis.fetch = async () => new Response('', { status: 402 });
 
   try {
-    await assert.rejects(askManuAI([], 'groq'), /Quick answers are still available/);
+    await assert.rejects(askManuAI([], 'deploy'), /Quick answers are still available/);
   } finally {
     globalThis.fetch = previous.fetch;
-    if (previous.apiKey === undefined) delete process.env.GROQ_API_KEY;
-    else process.env.GROQ_API_KEY = previous.apiKey;
+    if (previous.apiKey === undefined) delete process.env.DEPLOY_API_KEY;
+    else process.env.DEPLOY_API_KEY = previous.apiKey;
   }
 });
 
 test('ManuAI automatically switches to another configured provider when the selected one is unavailable', async () => {
-  const keys = ['GOOGLE_AI_API_KEY', 'OPENROUTER_API_KEY', 'GROQ_API_KEY'];
+  const keys = ['GOOGLE_AI_API_KEY', 'OPENROUTER_API_KEY', 'DEPLOY_API_KEY'];
   const previous = {
     fetch: globalThis.fetch,
     env: Object.fromEntries(keys.map((key) => [key, process.env[key]])),
   };
   process.env.GOOGLE_AI_API_KEY = 'test-google-key';
   process.env.OPENROUTER_API_KEY = 'test-openrouter-key';
-  delete process.env.GROQ_API_KEY;
+  delete process.env.DEPLOY_API_KEY;
   const calls = [];
   globalThis.fetch = async (url) => {
     calls.push(url);
@@ -181,14 +181,14 @@ test('ManuAI automatically switches to another configured provider when the sele
 });
 
 test('ManuAI uses a friendly fallback notice only after every configured provider fails', async () => {
-  const keys = ['GOOGLE_AI_API_KEY', 'OPENROUTER_API_KEY', 'GROQ_API_KEY'];
+  const keys = ['GOOGLE_AI_API_KEY', 'OPENROUTER_API_KEY', 'DEPLOY_API_KEY'];
   const previous = {
     fetch: globalThis.fetch,
     env: Object.fromEntries(keys.map((key) => [key, process.env[key]])),
   };
   process.env.GOOGLE_AI_API_KEY = 'test-google-key';
   process.env.OPENROUTER_API_KEY = 'test-openrouter-key';
-  delete process.env.GROQ_API_KEY;
+  delete process.env.DEPLOY_API_KEY;
   globalThis.fetch = async () => new Response('', { status: 503 });
 
   try {

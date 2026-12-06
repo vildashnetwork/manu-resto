@@ -128,7 +128,7 @@ const notificationSchema = new Schema({
 const aiThreadSchema = new Schema({
   title: { type: String, default: 'New chat', trim: true },
   preview: { type: String, default: '' },
-  provider: { type: String, enum: ['openrouter', 'groq', 'google'], default: 'openrouter' },
+  provider: { type: String, enum: ['openrouter', 'deploy', 'google', 'groq'], default: 'openrouter' },
   created_at: { type: Number, default: Date.now },
   updated_at: { type: Number, default: Date.now, index: true },
 }, options);
@@ -137,7 +137,7 @@ const aiMessageSchema = new Schema({
   threadId: { type: Schema.Types.ObjectId, ref: 'AIThread', required: true, index: true },
   role: { type: String, enum: ['user', 'assistant'], required: true },
   content: { type: String, required: true },
-  provider: { type: String, enum: ['openrouter', 'groq', 'google'], default: 'openrouter' },
+  provider: { type: String, enum: ['openrouter', 'deploy', 'google', 'groq'], default: 'openrouter' },
   replyTo: { type: Schema.Types.ObjectId, ref: 'AIMessage', default: null },
   sources: { type: [String], default: [] },
   charts: { type: [Schema.Types.Mixed], default: [] },

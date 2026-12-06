@@ -53,7 +53,8 @@ const STARTERS = [
 
 const PROVIDER_NAMES = {
   openrouter: 'OpenRouter',
-  groq: 'Groq',
+  deploy: 'Deploy',
+  groq: 'Previous provider',
   google: 'Google AI',
 };
 

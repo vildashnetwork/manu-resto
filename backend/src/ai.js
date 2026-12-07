@@ -7,6 +7,7 @@ import {
   Payment,
   Product,
   Sale,
+  StockIntake,
   StockMovement,
 } from './models.js';
 
@@ -225,6 +226,23 @@ export const AI_TOOLS = [
     function: {
       name: 'get_stock_movements',
       description: 'List incoming and outgoing stock changes, including exchanges and goods accepted as debt payment.',
+      parameters: {
+        type: 'object',
+        properties: {
+          period: periodSchema,
+          limit: { type: 'integer', minimum: 1, maximum: 100 },
+          product: { type: 'string' },
+        },
+        required: ['period'],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'get_stock_intakes',
+      description: 'List quantities of products received into stock (opening quantities, purchases, and positive stock adjustments) for a date period. This is stock reference data, not sales or cash.',
       parameters: {
         type: 'object',
         properties: {
@@ -478,6 +496,26 @@ export async function runBusinessTool(name, args = {}) {
       date: movement.created_at,
     }));
   }
+  if (name === 'get_stock_intakes') {
+    const { from, to } = resolvePeriod(args.period);
+    const filter = { created_at: { $gte: from, $lte: to } };
+    if (args.product) {
+      const regex = searchRegex(args.product);
+      const products = await Product.find({ name: regex }).select('_id').lean();
+      filter.productId = { $in: products.map((product) => product._id) };
+    }
+    const intakes = await StockIntake.find(filter).sort({ created_at: -1 }).limit(boundedLimit(args.limit))
+      .populate('productId', 'name unit').lean();
+    return intakes.map((intake) => ({
+      product: intake.productId?.name || 'Deleted product',
+      unit: intake.productId?.unit || 'unit',
+      quantityReceived: intake.qty,
+      source: intake.source,
+      note: intake.note,
+      date: intake.created_at,
+      financialImpact: 'Reference only; not a sale or cash receipt.',
+    }));
+  }
   if (name === 'get_business_trend') {
     const period = args.period;
     const { from, to } = resolvePeriod(period);
@@ -504,7 +542,7 @@ async function askWithProvider(messages, providerId) {
   const context = [...messages];
   const usedTools = new Set();
   const charts = [];
-  const systemPrompt = `You are ManuAI, the friendly and practical business assistant for Manu's Resto. Answer in the user's language and format assistant messages with clear Markdown headings, short paragraphs, lists, and tables where useful. Use the database tools for questions about this business; never invent business figures. Explain calculations in FCFA and distinguish sales revenue, actual cash received, other money payments, goods accepted as payment, and outstanding debt. Goods received to settle existing debt are stock, not cash sales. For advice, clearly separate observed data from your recommendation. If a customer search has multiple matches, ask which customer. Do not claim to change records; your tools are read-only. For requests for a chart, graph, curve, or trend, call get_business_trend and summarize the chart data accurately. Keep private customer details limited to what is needed to answer the user's question. The business timezone is ${TIME_ZONE}.`;
+  const systemPrompt = `You are ManuAI, the friendly and practical business assistant for Manu's Resto. Answer in the user's language and format assistant messages with clear Markdown headings, short paragraphs, lists, and tables where useful. Use the database tools for questions about this business; never invent business figures. Explain calculations in FCFA and distinguish sales revenue, actual cash received, other money payments, goods accepted as payment, and outstanding debt. Goods received to settle existing debt are stock, not cash sales. Use get_stock_intakes for questions about quantities received or purchased into stock; these are reference data and do not add sales or cash. For advice, clearly separate observed data from your recommendation. If a customer search has multiple matches, ask which customer. Do not claim to change records; your tools are read-only. For requests for a chart, graph, curve, or trend, call get_business_trend and summarize the chart data accurately. Keep private customer details limited to what is needed to answer the user's question. The business timezone is ${TIME_ZONE}.`;
   context.unshift({ role: 'system', content: systemPrompt });
 
   for (let turn = 0; turn < 6; turn += 1) {

@@ -38,6 +38,14 @@ const stockMovementSchema = new Schema({
   created_at: { type: Number, default: Date.now, index: true },
 }, options);
 
+const stockIntakeSchema = new Schema({
+  productId: { type: Schema.Types.ObjectId, ref: 'Product', required: true, index: true },
+  qty: { type: Number, required: true, min: 1 },
+  source: { type: String, enum: ['opening', 'purchase', 'adjustment'], required: true },
+  note: { type: String, default: null },
+  created_at: { type: Number, default: Date.now, index: true },
+}, options);
+
 const saleItemSchema = new Schema({
   productId: { type: Schema.Types.ObjectId, ref: 'Product', required: true },
   product_name: { type: String, required: true },
@@ -179,6 +187,7 @@ const settingSchema = new Schema({
 export const Product = mongoose.models.Product || mongoose.model('Product', productSchema);
 export const Customer = mongoose.models.Customer || mongoose.model('Customer', customerSchema);
 export const StockMovement = mongoose.models.StockMovement || mongoose.model('StockMovement', stockMovementSchema);
+export const StockIntake = mongoose.models.StockIntake || mongoose.model('StockIntake', stockIntakeSchema);
 export const Sale = mongoose.models.Sale || mongoose.model('Sale', saleSchema);
 export const Payment = mongoose.models.Payment || mongoose.model('Payment', paymentSchema);
 export const SaleAdjustment = mongoose.models.SaleAdjustment || mongoose.model('SaleAdjustment', saleAdjustmentSchema);

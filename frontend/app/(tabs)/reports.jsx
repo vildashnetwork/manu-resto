@@ -56,6 +56,24 @@ function findCustomer(text, customers) {
   );
 }
 
+function groupStockIntakes(intakes) {
+  const grouped = new Map();
+  for (const intake of intakes) {
+    const key = intake.product_id || intake.product_name;
+    const group = grouped.get(key) || {
+      product_id: key,
+      product_name: intake.product_name,
+      unit: intake.unit,
+      qty: 0,
+      entries: [],
+    };
+    group.qty += intake.qty;
+    group.entries.push(intake);
+    grouped.set(key, group);
+  }
+  return [...grouped.values()].sort((a, b) => a.product_name.localeCompare(b.product_name));
+}
+
 // Validates one sale read from the book against the product list and returns it with its list of issues.
 // Scanned fields are checked before any sale is saved.
 function checkDraft(sale, products, customers) {
@@ -623,6 +641,7 @@ export default function Reports() {
   );
   const maxMethod = Math.max(1, ...(r?.byMethod ?? []).map((m) => m.sales + m.repayments));
   const maxProduct = Math.max(1, ...(r?.topProducts ?? []).map((p) => p.qty));
+  const stockIntakeGroups = groupStockIntakes(r?.stockIntakes ?? []);
   const paidShare = r && r.totalSales > 0 ? Math.round(((r.totalSales - r.creditSales) / r.totalSales) * 100) : 0;
 
   const readyCount = (drafts ?? []).filter((x) => x.include && x.issues.length === 0).length;
@@ -797,6 +816,36 @@ export default function Reports() {
                   </View>
                   <View style={s.track}><View style={[s.fill, { width: `${(p.qty / maxProduct) * 100}%`, backgroundColor: colors.gold }]} /></View>
                   <Text style={s.methodSub}>{fcfa(p.revenue)}</Text>
+                </View>
+              ))}
+            </Card>
+          </Section>
+
+          <Section title="Stock received">
+            <Card>
+              <Text style={s.fine}>Reference only · stock additions do not change sales, cash, or revenue.</Text>
+              {stockIntakeGroups.length === 0 ? (
+                <Empty icon="cube-outline" title="No stock added in this period" hint="Purchases and opening quantities will appear here." />
+              ) : stockIntakeGroups.map((group) => (
+                <View key={group.product_id} style={s.stockIntakeGroup}>
+                  <View style={s.stockIntakeHeading}>
+                    <IconDot name="cube-outline" size={34} color={colors.forest} bg={colors.forestTint} />
+                    <View style={{ flex: 1, marginLeft: 10 }}>
+                      <Text style={s.stockIntakeName}>{group.product_name}</Text>
+                      <Text style={s.stockIntakeSub}>{group.entries.length} {group.entries.length === 1 ? 'addition' : 'additions'} in this period</Text>
+                    </View>
+                    <Text style={s.stockIntakeTotal}>+{num(group.qty)} {group.unit}</Text>
+                  </View>
+                  {group.entries.map((entry) => (
+                    <View key={entry.id} style={s.stockIntakeEntry}>
+                      <Text style={s.stockIntakeEntryDate}>{fmtDateTime(entry.created_at)}</Text>
+                      <Text style={s.stockIntakeEntryQty}>+{num(entry.qty)} {group.unit}</Text>
+                      <Text style={s.stockIntakeEntrySource}>
+                        {entry.source === 'opening' ? 'Opening stock' : entry.source === 'purchase' ? 'Purchase' : 'Stock adjustment'}
+                        {entry.note && entry.source !== 'opening' ? ` · ${entry.note}` : ''}
+                      </Text>
+                    </View>
+                  ))}
                 </View>
               ))}
             </Card>
@@ -1425,6 +1474,15 @@ const s = StyleSheet.create({
   stockPreviewRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 7, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.line },
   stockPreviewName: { flex: 1, color: colors.ink, fontSize: 13, fontWeight: '700' },
   stockPreviewQty: { color: colors.muted, fontSize: 12, fontWeight: '700' },
+  stockIntakeGroup: { paddingVertical: 12, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.line },
+  stockIntakeHeading: { flexDirection: 'row', alignItems: 'center' },
+  stockIntakeName: { color: colors.ink, fontSize: 14, fontWeight: '800' },
+  stockIntakeSub: { color: colors.muted, fontSize: 11, marginTop: 3 },
+  stockIntakeTotal: { color: colors.forest, fontSize: 13, fontWeight: '900' },
+  stockIntakeEntry: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', paddingLeft: 44, paddingTop: 8, columnGap: 8 },
+  stockIntakeEntryDate: { color: colors.muted, fontSize: 10 },
+  stockIntakeEntryQty: { color: colors.forest, fontSize: 10, fontWeight: '800' },
+  stockIntakeEntrySource: { flexBasis: '100%', color: colors.faint, fontSize: 10, marginTop: 3 },
   expenseRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 12 },
   expenseDivider: { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.line },
   expenseName: { color: colors.ink, fontSize: 14, fontWeight: '700' },

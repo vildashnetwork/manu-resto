@@ -238,6 +238,25 @@ export async function recordRepayment({ idempotencyKey, customerId, amount, meth
   });
 }
 
+export async function updateRepayment({ repaymentId, amount, method, reference, createdAt }) {
+  if (!repaymentId) throw new Error('Repayment ID is required');
+  if (!(amount > 0)) throw new Error('Enter an amount greater than 0');
+  return entity(await request(`/payments/repayments/${encodeURIComponent(repaymentId)}`, {
+    method: 'PUT',
+    body: JSON.stringify({
+      amount,
+      method,
+      reference: reference || null,
+      ...(typeof createdAt === 'number' ? { createdAt } : {}),
+    }),
+  }), 'repayment');
+}
+
+export async function deleteRepayment(repaymentId) {
+  if (!repaymentId) throw new Error('Repayment ID is required');
+  return entity(await request(`/payments/repayments/${encodeURIComponent(repaymentId)}`, { method: 'DELETE' }), 'repayment');
+}
+
 export async function recordGoodsSettlement({ idempotencyKey, customerId, cashAmount, goodsItems }) {
   if (!idempotencyKey) throw new Error('Payment key is required');
   if (!customerId) throw new Error('Select a customer');

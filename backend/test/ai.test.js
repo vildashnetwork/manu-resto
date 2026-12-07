@@ -23,6 +23,7 @@ test('ManuAI tools provide bounded read-only business data lookups', () => {
   assert.ok(functions.some((tool) => tool.name === 'get_business_summary'));
   assert.ok(functions.some((tool) => tool.name === 'get_customer_history'));
   assert.ok(functions.some((tool) => tool.name === 'get_stock_movements'));
+  assert.ok(functions.some((tool) => tool.name === 'get_stock_intakes'));
   assert.ok(functions.some((tool) => tool.name === 'get_business_trend'));
   assert.ok(functions.every((tool) => tool.parameters.additionalProperties === false));
 });

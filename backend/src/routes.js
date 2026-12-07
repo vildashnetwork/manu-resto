@@ -13,6 +13,7 @@ import {
   Sale,
   SaleAdjustment,
   Setting,
+  StockIntake,
   StockMovement,
 } from './models.js';
 import { askManuAI, getAIProviders } from './ai.js';
@@ -424,6 +425,12 @@ router.post('/products', asyncRoute(async (req, res) => {
         qty: initialStock,
         note: 'Opening stock',
       }], { session, ordered: true });
+      await StockIntake.create([{
+        productId: created._id,
+        qty: initialStock,
+        source: 'opening',
+        note: 'Opening stock',
+      }], { session, ordered: true });
     }
     return created;
   });
@@ -517,6 +524,14 @@ router.post('/stock/movements', asyncRoute(async (req, res) => {
       qty,
       note: typeof note === 'string' ? note.trim() || null : null,
     }], { session, ordered: true });
+    if (addTypes.has(type)) {
+      await StockIntake.create([{
+        productId,
+        qty,
+        source: type === 'purchase' ? 'purchase' : 'adjustment',
+        note: typeof note === 'string' ? note.trim() || null : null,
+      }], { session, ordered: true });
+    }
     return {
       product: updated,
       becameLow: before.lowStockThreshold > 0 && before.stock > before.lowStockThreshold && updated.stock <= updated.lowStockThreshold,
@@ -730,9 +745,25 @@ router.get('/customers/:id/statement', asyncRoute(async (req, res) => {
     Ledger.find({ customerId: req.params.id }).sort({ created_at: 1, _id: 1 }).lean(),
     Sale.find({ customerId: req.params.id }).sort({ created_at: 1, _id: 1 }).lean(),
   ]);
+  const repaymentIds = entries
+    .filter((entry) => entry.type === 'payment' && entry.ref_type === 'payment' && isId(entry.ref_id))
+    .map((entry) => entry.ref_id);
+  const repaymentPayments = repaymentIds.length
+    ? await Payment.find({ _id: { $in: repaymentIds }, kind: 'repayment', settlementId: null })
+      .select('method reference status').lean()
+    : [];
+  const repaymentById = new Map(repaymentPayments.map((payment) => [String(payment._id), payment]));
   const ledgerSaleIds = new Set(entries.filter((entry) => entry.ref_type === 'sale').map((entry) => entry.ref_id));
   const transactions = [
-    ...entries,
+    ...entries.map((entry) => {
+      const payment = repaymentById.get(entry.ref_id);
+      return payment ? {
+        ...entry,
+        payment_method: payment.method,
+        payment_reference: payment.reference,
+        payment_status: payment.status,
+      } : entry;
+    }),
     ...sales
       .filter((sale) => !ledgerSaleIds.has(String(sale._id)))
       .map((sale) => ({
@@ -851,6 +882,102 @@ router.post('/payments/repayments', asyncRoute(async (req, res) => {
     }
     throw error;
   }
+}));
+
+router.put('/payments/repayments/:id', asyncRoute(async (req, res) => {
+  if (!isId(req.params.id)) throw httpError(400, 'Invalid repayment ID.');
+  const { amount, method, reference } = req.body;
+  const createdAt = parseRecordDate(req.body.createdAt, 'Payment date');
+  if (!Number.isSafeInteger(amount) || amount < 1) throw httpError(400, 'Amount must be a positive whole number.');
+  if (!METHODS.includes(method)) throw httpError(400, 'Invalid payment method.');
+
+  const result = await withTransaction(async (session) => {
+    const payment = await Payment.findOne({
+      _id: req.params.id,
+      kind: 'repayment',
+      status: 'ok',
+      settlementId: null,
+    }).session(session);
+    if (!payment) throw httpError(404, 'Editable repayment not found.');
+    const customer = await Customer.findById(payment.customerId).session(session);
+    if (!customer) throw httpError(404, 'Customer account not found.');
+    const ledgerEntry = await Ledger.findOne({
+      customerId: customer._id,
+      ref_type: 'payment',
+      ref_id: String(payment._id),
+      type: 'payment',
+    }).session(session);
+    if (!ledgerEntry) throw httpError(409, 'Repayment statement entry is missing; the repayment was not changed.');
+
+    const newBalance = customer.balance + payment.amount - amount;
+    if (newBalance < 0) throw httpError(400, `Amount exceeds the available balance (${customer.balance + payment.amount}).`);
+    const balanceChange = payment.amount - amount;
+
+    payment.amount = amount;
+    payment.method = method;
+    payment.reference = typeof reference === 'string' ? reference.trim() || null : null;
+    payment.created_at = createdAt;
+    await payment.save({ session });
+
+    ledgerEntry.amount = -amount;
+    ledgerEntry.note = `Repayment (${method})`;
+    ledgerEntry.created_at = createdAt;
+    await ledgerEntry.save({ session });
+    if (balanceChange !== 0) {
+      await Customer.updateOne({ _id: customer._id }, { $inc: { balance: balanceChange } }, { session });
+    }
+
+    return {
+      paymentId: String(payment._id),
+      customerName: customer.name,
+      balance: newBalance,
+    };
+  });
+  void notifyAdmin(
+    'customerPayments',
+    'Customer repayment updated',
+    `${result.customerName}'s repayment was updated. Remaining balance: FCFA ${result.balance.toLocaleString()}.`
+  );
+  res.json(result);
+}));
+
+router.delete('/payments/repayments/:id', asyncRoute(async (req, res) => {
+  if (!isId(req.params.id)) throw httpError(400, 'Invalid repayment ID.');
+  const result = await withTransaction(async (session) => {
+    const payment = await Payment.findOne({
+      _id: req.params.id,
+      kind: 'repayment',
+      status: 'ok',
+      settlementId: null,
+    }).session(session);
+    if (!payment) throw httpError(404, 'Editable repayment not found.');
+    const customer = await Customer.findById(payment.customerId).session(session);
+    if (!customer) throw httpError(404, 'Customer account not found.');
+
+    const ledgerEntry = await Ledger.findOne({
+      customerId: customer._id,
+      ref_type: 'payment',
+      ref_id: String(payment._id),
+      type: 'payment',
+    }).session(session);
+    if (!ledgerEntry) throw httpError(409, 'Repayment statement entry is missing; the repayment was not deleted.');
+
+    payment.status = 'reversed';
+    await payment.save({ session });
+    await ledgerEntry.deleteOne({ session });
+    await Customer.updateOne({ _id: customer._id }, { $inc: { balance: payment.amount } }, { session });
+    return {
+      paymentId: String(payment._id),
+      customerName: customer.name,
+      balance: customer.balance + payment.amount,
+    };
+  });
+  void notifyAdmin(
+    'customerPayments',
+    'Customer repayment deleted',
+    `${result.customerName}'s repayment was removed from the statement. Remaining balance: FCFA ${result.balance.toLocaleString()}.`
+  );
+  res.json({ deleted: true, ...result });
 }));
 
 router.post('/payments/goods-settlements', asyncRoute(async (req, res) => {
@@ -1370,11 +1497,13 @@ router.delete('/expenses/:id', asyncRoute(async (req, res) => {
 
 router.get('/reports', asyncRoute(async (req, res) => {
   const created_at = parseRange(req.query);
-  const [sales, payments, expenses, customers] = await Promise.all([
+  const [sales, payments, expenses, customers, stockIntakes] = await Promise.all([
     Sale.find({ created_at }).lean(),
     Payment.find({ created_at, status: 'ok' }).lean(),
     Expense.find({ created_at }).lean(),
     Customer.find({ active: true }).select('balance').lean(),
+    StockIntake.find({ created_at }).sort({ created_at: -1, _id: -1 })
+      .populate('productId', 'name unit').lean(),
   ]);
 
   const completed = sales.filter((sale) => sale.status === 'completed');
@@ -1441,6 +1570,16 @@ router.get('/reports', asyncRoute(async (req, res) => {
       expList: expenses
         .sort((a, b) => b.created_at - a.created_at)
         .map((expense) => ({ ...expense, id: String(expense._id) })),
+      stockIntakes: stockIntakes.map((intake) => ({
+        id: String(intake._id),
+        product_id: intake.productId?._id ? String(intake.productId._id) : String(intake.productId),
+        product_name: intake.productId?.name || 'Deleted product',
+        unit: intake.productId?.unit || 'unit',
+        qty: intake.qty,
+        source: intake.source,
+        note: intake.note,
+        created_at: intake.created_at,
+      })),
     },
   });
 }));

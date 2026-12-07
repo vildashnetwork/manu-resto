@@ -4,7 +4,7 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Hero, Card, Btn, Chip, Field, Section, Avatar, IconDot, Money, Empty, useLoad, ScreenShimmer, screenStyle, body } from '../../src/components/ui';
 import KeyboardSheet from '../../src/components/KeyboardSheet';
 import CalendarPicker, { localDateInput, localDateTimestamp, prettyDate } from '../../src/components/CalendarPicker';
-import { getCustomer, getStatement, recordRepayment, updateCustomer, deleteCustomer } from '../../src/api/repo';
+import { getCustomer, getStatement, recordRepayment, updateRepayment, deleteRepayment, updateCustomer, deleteCustomer } from '../../src/api/repo';
 import { fcfa, parseAmount, fmtDateTime, uid } from '../../src/utils';
 import { colors, METHODS, METHOD_ICONS } from '../../src/theme';
 
@@ -28,6 +28,7 @@ export default function CustomerDetail() {
   const [repaymentDate, setRepaymentDate] = useState(localDateInput());
   const [repaymentCalOpen, setRepaymentCalOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [editingRepayment, setEditingRepayment] = useState(null);
   const keyRef = useRef(uid());
 
   // Edit customer info sheet state
@@ -59,17 +60,60 @@ export default function CustomerDetail() {
     Keyboard.dismiss();
     setBusy(true);
     try {
-      await recordRepayment({
-        idempotencyKey: keyRef.current, customerId: id, amount: parseAmount(amount), method, reference: ref, createdAt,
-      });
+      if (editingRepayment) {
+        await updateRepayment({
+          repaymentId: editingRepayment.ref_id,
+          amount: parseAmount(amount),
+          method,
+          reference: ref,
+          createdAt,
+        });
+      } else {
+        await recordRepayment({
+          idempotencyKey: keyRef.current, customerId: id, amount: parseAmount(amount), method, reference: ref, createdAt,
+        });
+      }
       keyRef.current = uid();
+      setEditingRepayment(null);
       setAmount(''); setRef(''); setOpen(false); setRepaymentCalOpen(false); setRepaymentDate(localDateInput());
       reload();
     } catch (e) {
-      Alert.alert('Cannot record repayment', e.message);
+      Alert.alert(editingRepayment ? 'Cannot update repayment' : 'Cannot record repayment', e.message);
     } finally {
       setBusy(false);
     }
+  }
+
+  function startEditRepayment(row) {
+    setEditingRepayment(row);
+    setAmount(String(Math.abs(row.amount)));
+    setMethod(row.payment_method || 'Cash');
+    setRef(row.payment_reference || '');
+    setRepaymentDate(localDateInput(new Date(row.created_at)));
+    setRepaymentCalOpen(false);
+    setOpen(true);
+  }
+
+  function confirmDeleteRepayment(row) {
+    Alert.alert(
+      'Delete repayment?',
+      `Remove this ${fcfa(Math.abs(row.amount))} repayment from ${c.name}'s statement? Their outstanding balance will increase by the same amount.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete repayment',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              await deleteRepayment(row.ref_id);
+              reload();
+            } catch (e) {
+              Alert.alert('Cannot delete repayment', e.message);
+            }
+          },
+        },
+      ],
+    );
   }
 
   async function saveEdit() {
@@ -131,6 +175,8 @@ export default function CustomerDetail() {
 
       <View style={body}>
         <Btn variant="gold" icon="cash" title="Record repayment" onPress={() => {
+          setEditingRepayment(null);
+          setAmount(''); setMethod('Cash'); setRef('');
           setRepaymentDate(localDateInput());
           setRepaymentCalOpen(false);
           setOpen(true);
@@ -150,33 +196,44 @@ export default function CustomerDetail() {
               const debtUp = r.amount > 0;
               const isPaidSale = r.type === 'sale';
               const label = isPaidSale && r.status === 'cancelled' ? 'Cancelled sale' : t.label;
+              const isEditableRepayment = r.type === 'payment' && r.ref_type === 'payment' && r.payment_status === 'ok';
               return (
-                <Pressable
-                  key={r.id}
-                  onPress={() => router.push(`/customer/${id}/transaction/${r.id}`)}
-                  accessibilityRole="button"
-                  accessibilityLabel={`View ${label} transaction`}
-                  style={[s.item, i === rows.length - 1 && { borderBottomWidth: 0 }]}
-                >
-                  <IconDot name={t.icon} size={38} color={debtUp ? colors.danger : colors.ok} bg={debtUp ? colors.dangerTint : colors.okTint} />
-                  <View style={{ flex: 1, marginHorizontal: 12 }}>
-                    <Text style={s.itemTitle}>{label}</Text>
-                    <Text style={s.itemSub} numberOfLines={2}>{fmtDateTime(r.created_at)}{r.note ? ` · ${r.note}` : ''}</Text>
-                  </View>
-                  <View style={{ alignItems: 'flex-end' }}>
-                    <Text style={[s.itemAmt, { color: isPaidSale ? colors.ink : debtUp ? colors.danger : colors.ok }]}>
-                      {isPaidSale ? fcfa(r.transaction_amount) : `${debtUp ? '+' : '−'}${fcfa(Math.abs(r.amount))}`}
-                    </Text>
-                    <Text style={s.itemSub}>Bal. {fcfa(r.balance)}</Text>
-                  </View>
-                </Pressable>
+                <View key={r.id} style={i !== rows.length - 1 ? s.statementItem : null}>
+                  <Pressable
+                    onPress={() => router.push(`/customer/${id}/transaction/${r.id}`)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`View ${label} transaction`}
+                    style={[s.item, { borderBottomWidth: 0 }]}
+                  >
+                    <IconDot name={t.icon} size={38} color={debtUp ? colors.danger : colors.ok} bg={debtUp ? colors.dangerTint : colors.okTint} />
+                    <View style={{ flex: 1, marginHorizontal: 12 }}>
+                      <Text style={s.itemTitle}>{label}</Text>
+                      <Text style={s.itemSub} numberOfLines={2}>{fmtDateTime(r.created_at)}{r.note ? ` · ${r.note}` : ''}</Text>
+                    </View>
+                    <View style={{ alignItems: 'flex-end' }}>
+                      <Text style={[s.itemAmt, { color: isPaidSale ? colors.ink : debtUp ? colors.danger : colors.ok }]}>
+                        {isPaidSale ? fcfa(r.transaction_amount) : `${debtUp ? '+' : '−'}${fcfa(Math.abs(r.amount))}`}
+                      </Text>
+                      <Text style={s.itemSub}>Bal. {fcfa(r.balance)}</Text>
+                    </View>
+                  </Pressable>
+                  {isEditableRepayment ? (
+                    <View style={s.repaymentActions}>
+                      <Btn small variant="soft" icon="pencil" title="Edit repayment" onPress={() => startEditRepayment(r)} />
+                      <Btn small variant="dangerSoft" icon="trash" title="Delete" onPress={() => confirmDeleteRepayment(r)} />
+                    </View>
+                  ) : null}
+                </View>
               );
             })}
           </Card>
         </Section>
       </View>
 
-      <KeyboardSheet visible={open} title="Record repayment" onClose={() => setOpen(false)}>
+      <KeyboardSheet visible={open} title={editingRepayment ? 'Edit repayment' : 'Record repayment'} onClose={() => {
+        setOpen(false);
+        setEditingRepayment(null);
+      }}>
         <Card style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 16 }}>
           <Avatar name={c.name} />
           <View style={{ marginLeft: 12, flex: 1 }}>
@@ -185,7 +242,7 @@ export default function CustomerDetail() {
           </View>
         </Card>
         <Field label="Amount (FCFA)" keyboardType="number-pad" value={amount} onChangeText={setAmount} inputStyle={{ fontSize: 22, fontWeight: '800', minHeight: 58 }} />
-        <Btn small variant="soft" title="Pay full balance" onPress={() => setAmount(String(c.balance))} style={{ marginBottom: 16, alignSelf: 'flex-start' }} />
+        {!editingRepayment ? <Btn small variant="soft" title="Pay full balance" onPress={() => setAmount(String(c.balance))} style={{ marginBottom: 16, alignSelf: 'flex-start' }} /> : null}
         <Text style={s.label}>Payment date</Text>
         <Pressable
           onPress={() => { Keyboard.dismiss(); setRepaymentCalOpen((value) => !value); }}
@@ -206,7 +263,7 @@ export default function CustomerDetail() {
         </View>
         {method !== 'Cash' && <Field label="Reference (transaction ID)" value={ref} onChangeText={setRef} />}
         <Text style={{ color: colors.muted, fontSize: 12, marginBottom: 14 }}>A repayment lowers the debt. It is not counted as a new sale.</Text>
-        <Btn icon="checkmark-circle" title={busy ? 'Saving…' : 'Confirm repayment'} onPress={save} disabled={busy || parseAmount(amount) <= 0} />
+        <Btn icon="checkmark-circle" title={busy ? 'Saving…' : editingRepayment ? 'Save repayment' : 'Confirm repayment'} onPress={save} disabled={busy || parseAmount(amount) <= 0} />
       </KeyboardSheet>
 
       <KeyboardSheet visible={editOpen} title="Edit customer account" onClose={() => setEditOpen(false)} tall>
@@ -243,6 +300,8 @@ const s = StyleSheet.create({
   fill: { height: 7, borderRadius: 4 },
   limit: { color: 'rgba(255,255,255,0.75)', fontSize: 12, marginTop: 6 },
   item: { flexDirection: 'row', alignItems: 'center', paddingVertical: 12, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.line },
+  statementItem: { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.line },
+  repaymentActions: { flexDirection: 'row', gap: 8, justifyContent: 'flex-end', paddingBottom: 10 },
   itemTitle: { fontSize: 15, fontWeight: '700', color: colors.ink },
   itemSub: { fontSize: 12, color: colors.muted, marginTop: 2 },
   itemAmt: { fontSize: 15, fontWeight: '800' },

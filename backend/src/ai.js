@@ -384,42 +384,107 @@ export function buildBusinessTrend({ period, now = Date.now(), sales, payments, 
   return { type: 'business-trend', period, points };
 }
 
-async function businessSummary(period) {
-  const { from, to } = resolvePeriod(period);
-  const created_at = { $gte: from, $lte: to };
-  const [sales, payments, expenses, customers, products] = await Promise.all([
-    Sale.find({ created_at, status: 'completed' }).select('total credit_amount').lean(),
-    Payment.find({ created_at, status: 'ok' }).select('kind method amount').lean(),
-    Expense.find({ created_at }).select('category amount method').lean(),
-    Customer.find({ active: true }).select('name balance').lean(),
-    Product.find({ active: true, tracked: true }).select('name category stock lowStockThreshold').lean(),
-  ]);
+export function buildBusinessTrendFromAggregates({ period, now = Date.now(), sales, payments, expenses }) {
+  const trend = buildBusinessTrend({ period, now, sales: [], payments: [], expenses: [] });
+  const pointByDay = new Map(trend.points.map((point) => [point.date, point]));
+  const applyDailyTotals = (rows, key, field) => {
+    for (const row of rows) {
+      const [year, month, day] = row.day.split('-').map(Number);
+      const point = pointByDay.get(localDayStart(Date.UTC(year, month - 1, day, 12)));
+      if (point) point[field] = row[key];
+    }
+  };
+  applyDailyTotals(sales, 'total', 'sales');
+  applyDailyTotals(payments, 'total', 'cashCollected');
+  applyDailyTotals(expenses, 'total', 'expenses');
+  return trend;
+}
+
+export function buildBusinessSummary({ period, sales, payments, expenses, customers, products }) {
+  const saleTotals = sales[0] || { count: 0, total: 0, credit: 0 };
+  const expenseTotals = expenses[0] || { total: 0, cash: 0 };
+  const customerTotals = customers[0] || { debt: 0, owing: 0 };
+  const productTotals = products[0] || { stock: 0, lowStock: [] };
   const goodsMethod = 'Payment by Goods (Stock Exchange)';
-  const moneyPayments = payments.filter((payment) => payment.method !== goodsMethod);
-  const cashCollected = payments.filter((payment) => payment.method === 'Cash').reduce((sum, payment) => sum + payment.amount, 0);
-  const goodsReceived = payments.filter((payment) => payment.method === goodsMethod).reduce((sum, payment) => sum + payment.amount, 0);
-  const cashExpenses = expenses.filter((expense) => expense.method === 'Cash').reduce((sum, expense) => sum + expense.amount, 0);
-  const currentDebt = customers.reduce((sum, customer) => sum + Math.max(0, customer.balance), 0);
+  const moneyPayments = payments.filter((payment) => payment._id.method !== goodsMethod);
+  const cashCollected = payments
+    .filter((payment) => payment._id.method === 'Cash')
+    .reduce((sum, payment) => sum + payment.total, 0);
+  const goodsReceived = payments
+    .filter((payment) => payment._id.method === goodsMethod)
+    .reduce((sum, payment) => sum + payment.total, 0);
   return {
     period,
     timezone: TIME_ZONE,
-    salesCount: sales.length,
-    totalSales: sales.reduce((sum, sale) => sum + sale.total, 0),
-    creditSales: sales.reduce((sum, sale) => sum + sale.credit_amount, 0),
+    salesCount: saleTotals.count,
+    totalSales: saleTotals.total,
+    creditSales: saleTotals.credit,
     cashCollected,
-    moneyPaymentsReceived: moneyPayments.reduce((sum, payment) => sum + payment.amount, 0),
+    moneyPaymentsReceived: moneyPayments.reduce((sum, payment) => sum + payment.total, 0),
     goodsReceivedAsPayment: goodsReceived,
-    moneyDebtRecovered: payments.filter((payment) => payment.kind === 'repayment' && payment.method !== goodsMethod)
-      .reduce((sum, payment) => sum + payment.amount, 0),
-    expenses: expenses.reduce((sum, expense) => sum + expense.amount, 0),
-    cashExpenses,
-    expectedCashMovement: cashCollected - cashExpenses,
-    outstandingDebtNow: currentDebt,
-    customersOwing: customers.filter((customer) => customer.balance > 0).length,
-    trackedStockUnits: products.reduce((sum, product) => sum + product.stock, 0),
-    lowStockProducts: products.filter((product) => product.lowStockThreshold > 0 && product.stock <= product.lowStockThreshold)
-      .map((product) => ({ name: product.name, stock: product.stock, threshold: product.lowStockThreshold })),
+    moneyDebtRecovered: payments
+      .filter((payment) => payment._id.kind === 'repayment' && payment._id.method !== goodsMethod)
+      .reduce((sum, payment) => sum + payment.total, 0),
+    expenses: expenseTotals.total,
+    cashExpenses: expenseTotals.cash,
+    expectedCashMovement: cashCollected - expenseTotals.cash,
+    outstandingDebtNow: customerTotals.debt,
+    customersOwing: customerTotals.owing,
+    trackedStockUnits: productTotals.stock,
+    lowStockProducts: productTotals.lowStock.filter(Boolean),
   };
+}
+
+async function businessSummary(period) {
+  const { from, to } = resolvePeriod(period);
+  const createdAt = { $gte: from, $lte: to };
+  const [sales, payments, expenses, customers, products] = await Promise.all([
+    Sale.aggregate([
+      { $match: { created_at: createdAt, status: 'completed' } },
+      { $group: {
+        _id: null,
+        count: { $sum: 1 },
+        total: { $sum: '$total' },
+        credit: { $sum: '$credit_amount' },
+      } },
+    ]),
+    Payment.aggregate([
+      { $match: { created_at: createdAt, status: 'ok' } },
+      { $group: {
+        _id: { kind: '$kind', method: '$method' },
+        total: { $sum: '$amount' },
+      } },
+    ]),
+    Expense.aggregate([
+      { $match: { created_at: createdAt } },
+      { $group: {
+        _id: null,
+        total: { $sum: '$amount' },
+        cash: { $sum: { $cond: [{ $eq: ['$method', 'Cash'] }, '$amount', 0] } },
+      } },
+    ]),
+    Customer.aggregate([
+      { $match: { active: true } },
+      { $group: {
+        _id: null,
+        debt: { $sum: { $cond: [{ $gt: ['$balance', 0] }, '$balance', 0] } },
+        owing: { $sum: { $cond: [{ $gt: ['$balance', 0] }, 1, 0] } },
+      } },
+    ]),
+    Product.aggregate([
+      { $match: { active: true, tracked: true } },
+      { $group: {
+        _id: null,
+        stock: { $sum: '$stock' },
+        lowStock: { $push: { $cond: [
+          { $and: [{ $gt: ['$lowStockThreshold', 0] }, { $lte: ['$stock', '$lowStockThreshold'] }] },
+          { name: '$name', stock: '$stock', threshold: '$lowStockThreshold' },
+          null,
+        ] } },
+      } },
+    ]),
+  ]);
+  return buildBusinessSummary({ period, sales, payments, expenses, customers, products });
 }
 
 async function customerHistory(query) {
@@ -708,15 +773,41 @@ export async function runBusinessTool(name, args = {}) {
   if (name === 'get_business_trend') {
     const period = args.period;
     const { from, to } = resolvePeriod(period);
+    const day = {
+      $dateToString: {
+        format: '%Y-%m-%d',
+        date: { $toDate: '$created_at' },
+        timezone: TIME_ZONE,
+      },
+    };
     const [sales, payments, expenses] = await Promise.all([
-      Sale.find({ created_at: { $gte: from, $lte: to } })
-        .select('created_at total status').lean(),
-      Payment.find({ created_at: { $gte: from, $lte: to } })
-        .select('created_at method amount status').lean(),
-      Expense.find({ created_at: { $gte: from, $lte: to } })
-        .select('created_at amount').lean(),
+      Sale.aggregate([
+        { $match: { created_at: { $gte: from, $lte: to } } },
+        { $group: {
+          _id: day,
+          total: { $sum: { $cond: [{ $eq: ['$status', 'completed'] }, '$total', 0] } },
+        } },
+        { $project: { _id: 0, day: '$_id', total: 1 } },
+      ]),
+      Payment.aggregate([
+        { $match: { created_at: { $gte: from, $lte: to } } },
+        { $group: {
+          _id: day,
+          total: { $sum: { $cond: [
+            { $and: [{ $eq: ['$status', 'ok'] }, { $eq: ['$method', 'Cash'] }] },
+            '$amount',
+            0,
+          ] } },
+        } },
+        { $project: { _id: 0, day: '$_id', total: 1 } },
+      ]),
+      Expense.aggregate([
+        { $match: { created_at: { $gte: from, $lte: to } } },
+        { $group: { _id: day, total: { $sum: '$amount' } } },
+        { $project: { _id: 0, day: '$_id', total: 1 } },
+      ]),
     ]);
-    return buildBusinessTrend({ period, sales, payments, expenses });
+    return buildBusinessTrendFromAggregates({ period, sales, payments, expenses });
   }
   if (name === 'get_recent_email_notifications') {
     const notifications = await Notification.find().sort({ created_at: -1 }).limit(boundedLimit(args.limit, 20, 50))
@@ -735,7 +826,7 @@ async function askWithProvider(messages, providerId) {
   context.unshift({ role: 'system', content: systemPrompt });
   context.unshift({
     role: 'system',
-    content: 'For speed, request independent data tools together in one batch, reuse existing results, and keep the final answer concise.',
+    content: 'The backend has already calculated business totals and grouped trends; trust those values, never re-sum or estimate totals from recent record lists, and use the dedicated summary or history result when a total is needed. Request independent data tools together in one batch, reuse existing results, and keep the final answer concise.',
   });
 
   for (let turn = 0; turn < 6; turn += 1) {

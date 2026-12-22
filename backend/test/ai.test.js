@@ -1,7 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import app from '../src/app.js';
-import { AI_TOOLS, buildBusinessTrend, buildCustomerAccountFacts, getAIProviders, resolvePeriod, askManuAI, transcribeAudio } from '../src/ai.js';
+import {
+  AI_TOOLS,
+  buildBusinessSummary,
+  buildBusinessTrend,
+  buildBusinessTrendFromAggregates,
+  buildCustomerAccountFacts,
+  getAIProviders,
+  resolvePeriod,
+  askManuAI,
+  transcribeAudio,
+} from '../src/ai.js';
 
 const NOW = Date.UTC(2026, 11, 3, 14, 15);
 const DAY = 24 * 60 * 60 * 1000;
@@ -35,6 +45,63 @@ test('ManuAI reports customer debt separately from credit limit and available cr
     creditLimit: 0,
     availableCredit: null,
     overLimitBy: 0,
+  });
+});
+
+test('business summaries calculate totals from compact database aggregates', () => {
+  assert.deepEqual(buildBusinessSummary({
+    period: '30_days',
+    sales: [{ count: 2, total: 15000, credit: 3000 }],
+    payments: [
+      { _id: { kind: 'sale', method: 'Cash' }, total: 8000 },
+      { _id: { kind: 'repayment', method: 'Orange Money' }, total: 2000 },
+      { _id: { kind: 'sale', method: 'Payment by Goods (Stock Exchange)' }, total: 500 },
+      { _id: { kind: 'repayment', method: 'Payment by Goods (Stock Exchange)' }, total: 300 },
+    ],
+    expenses: [{ total: 1500, cash: 1000 }],
+    customers: [{ debt: 2200, owing: 2 }],
+    products: [{ stock: 7, lowStock: [{ name: 'Water', stock: 1, threshold: 2 }, null] }],
+  }), {
+    period: '30_days',
+    timezone: 'Africa/Douala',
+    salesCount: 2,
+    totalSales: 15000,
+    creditSales: 3000,
+    cashCollected: 8000,
+    moneyPaymentsReceived: 10000,
+    goodsReceivedAsPayment: 800,
+    moneyDebtRecovered: 2000,
+    expenses: 1500,
+    cashExpenses: 1000,
+    expectedCashMovement: 7000,
+    outstandingDebtNow: 2200,
+    customersOwing: 2,
+    trackedStockUnits: 7,
+    lowStockProducts: [{ name: 'Water', stock: 1, threshold: 2 }],
+  });
+});
+
+test('business trends map pre-aggregated local-day totals to chart points', () => {
+  const trend = buildBusinessTrendFromAggregates({
+    period: '7_days',
+    now: NOW,
+    sales: [{ day: '2026-12-03', total: 3200 }],
+    payments: [{ day: '2026-12-03', total: 2400 }],
+    expenses: [{ day: '2026-12-02', total: 600 }],
+  });
+  assert.deepEqual(trend.points[5], {
+    date: Date.UTC(2026, 11, 1, 23),
+    label: 'Dec 2',
+    sales: 0,
+    cashCollected: 0,
+    expenses: 600,
+  });
+  assert.deepEqual(trend.points[6], {
+    date: Date.UTC(2026, 11, 2, 23),
+    label: 'Dec 3',
+    sales: 3200,
+    cashCollected: 2400,
+    expenses: 0,
   });
 });
 

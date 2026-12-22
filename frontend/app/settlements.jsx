@@ -65,6 +65,17 @@ function SummaryLine({ label, value, color, bold }) {
   );
 }
 
+function activityValue(activity) {
+  if (activity.type === 'stock_exchange') {
+    return [...(activity.outgoingItems || []), ...(activity.incomingItems || [])]
+      .reduce((total, item) => {
+        const value = Number(item.line_total ?? (Number(item.unit_price || 0) * Number(item.qty || 0)));
+        return total + (Number.isFinite(value) ? value : 0);
+      }, 0);
+  }
+  return Number(activity.amountApplied ?? activity.cashAmount ?? 0);
+}
+
 function ProductPicker({ title, products, selected, onSelect, excludeId }) {
   const [query, setQuery] = useState('');
   const matches = products.filter((product) =>
@@ -128,6 +139,7 @@ export default function Settlements() {
   const [busy, setBusy] = useState(false);
   const [editingActivity, setEditingActivity] = useState(null);
   const [historySearch, setHistorySearch] = useState('');
+  const [historySort, setHistorySort] = useState('latest');
   const [editOutProductId, setEditOutProductId] = useState('');
   const [editOutQty, setEditOutQty] = useState('1');
   const [editInProductId, setEditInProductId] = useState('');
@@ -178,11 +190,15 @@ export default function Settlements() {
       fmtDateTime(activity.created_at),
       activity.cashAmount,
       activity.goodsValue,
-      activity.amountApplied,
+      activityValue(activity),
       ...(activity.outgoingItems || []).map((item) => item.product_name),
       ...(activity.incomingItems || []).map((item) => item.product_name),
     ].filter(Boolean).join(' ').toLowerCase();
     return searchable.includes(historyQuery);
+  }).sort((left, right) => {
+    if (historySort === 'price-desc') return activityValue(right) - activityValue(left) || Number(right.created_at || 0) - Number(left.created_at || 0);
+    if (historySort === 'price-asc') return activityValue(left) - activityValue(right) || Number(right.created_at || 0) - Number(left.created_at || 0);
+    return Number(right.created_at || 0) - Number(left.created_at || 0);
   });
 
   async function submitDebtSettlement() {
@@ -519,6 +535,24 @@ export default function Settlements() {
             onChangeText={setHistorySearch}
             placeholder="Search customer, product, date or amount"
           />
+          <View style={styles.historySort}>
+            {[
+              { key: 'latest', label: 'Latest', icon: 'time-outline' },
+              { key: 'price-asc', label: 'Price low to high', icon: 'trending-up' },
+              { key: 'price-desc', label: 'Price high to low', icon: 'trending-down' },
+            ].map((option) => (
+              <Pressable
+                key={option.key}
+                onPress={() => setHistorySort(option.key)}
+                accessibilityRole="button"
+                accessibilityState={{ selected: historySort === option.key }}
+                style={[styles.historySortButton, historySort === option.key && styles.historySortButtonActive]}
+              >
+                <Ionicons name={option.icon} size={14} color={historySort === option.key ? '#fff' : colors.muted} />
+                <Text style={[styles.historySortLabel, historySort === option.key && styles.historySortLabelActive]}>{option.label}</Text>
+              </Pressable>
+            ))}
+          </View>
           {historyActivities.length === 0 ? (
             <Empty
               icon={historyQuery ? 'search-outline' : 'receipt-outline'}
@@ -547,7 +581,7 @@ export default function Settlements() {
                         <Text style={styles.activityDetails}>{details || 'Settlement recorded'}</Text>
                       </View>
                       <Text style={styles.activityAmount}>
-                        {isExchange ? 'Exchange' : fcfa(activity.amountApplied || activity.cashAmount || 0)}
+                        {isExchange ? `Value ${fcfa(activityValue(activity))}` : fcfa(activityValue(activity))}
                       </Text>
                     </View>
                     {isExchange ? (
@@ -637,6 +671,11 @@ const styles = StyleSheet.create({
   activityDetails: { color: colors.muted, fontSize: 12, lineHeight: 17, marginTop: 5 },
   activityAmount: { color: colors.forest, fontSize: 12, fontWeight: '800' },
   activityActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: 8, marginTop: 10 },
+  historySort: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 10, marginBottom: 8 },
+  historySortButton: { flexDirection: 'row', alignItems: 'center', gap: 5, borderWidth: 1, borderColor: colors.line, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 7, backgroundColor: '#fff' },
+  historySortButtonActive: { backgroundColor: colors.forest, borderColor: colors.forest },
+  historySortLabel: { color: colors.muted, fontSize: 11, fontWeight: '700' },
+  historySortLabelActive: { color: '#fff' },
   editDivider: { height: 1, backgroundColor: colors.line, marginTop: 16 },
 
   fieldHeading: { color: colors.ink, fontSize: 12, fontWeight: '800', marginBottom: 8 },

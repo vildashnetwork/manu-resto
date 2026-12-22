@@ -127,6 +127,7 @@ export default function Settlements() {
   const [exchangeCustomer, setExchangeCustomer] = useState('');
   const [busy, setBusy] = useState(false);
   const [editingActivity, setEditingActivity] = useState(null);
+  const [historySearch, setHistorySearch] = useState('');
   const [editOutProductId, setEditOutProductId] = useState('');
   const [editOutQty, setEditOutQty] = useState('1');
   const [editInProductId, setEditInProductId] = useState('');
@@ -168,6 +169,21 @@ export default function Settlements() {
   const owingCustomers = matchingCustomers.filter((item) => item.balance > 0);
   const overpaid = !!customer && amountApplied > customer.balance;
   const clearedPct = customer && customer.balance > 0 ? Math.min(1, amountApplied / customer.balance) : 0;
+  const historyQuery = historySearch.trim().toLowerCase();
+  const historyActivities = (data?.activities || []).filter((activity) => {
+    if (!historyQuery) return true;
+    const searchable = [
+      activity.type === 'stock_exchange' ? 'drink exchange stock exchange' : 'debt settlement payment',
+      activity.customer_name,
+      fmtDateTime(activity.created_at),
+      activity.cashAmount,
+      activity.goodsValue,
+      activity.amountApplied,
+      ...(activity.outgoingItems || []).map((item) => item.product_name),
+      ...(activity.incomingItems || []).map((item) => item.product_name),
+    ].filter(Boolean).join(' ').toLowerCase();
+    return searchable.includes(historyQuery);
+  });
 
   async function submitDebtSettlement() {
     if (busy) return;
@@ -498,11 +514,20 @@ export default function Settlements() {
         )}
 
         <Section number="4" title="Transaction history" hint="All debt settlements and exchanges, newest first.">
-          {(data?.activities || []).length === 0 ? (
-            <Empty icon="receipt-outline" title="No transactions yet" hint="Recorded settlements and exchanges will appear here." />
+          <SearchBox
+            value={historySearch}
+            onChangeText={setHistorySearch}
+            placeholder="Search customer, product, date or amount"
+          />
+          {historyActivities.length === 0 ? (
+            <Empty
+              icon={historyQuery ? 'search-outline' : 'receipt-outline'}
+              title={historyQuery ? 'No matching transactions' : 'No transactions yet'}
+              hint={historyQuery ? 'Try another customer, product, date or amount.' : 'Recorded settlements and exchanges will appear here.'}
+            />
           ) : (
             <View style={styles.activityList}>
-              {(data?.activities || []).map((activity, index, list) => {
+              {historyActivities.map((activity, index, list) => {
                 const isExchange = activity.type === 'stock_exchange';
                 const outgoing = activity.outgoingItems?.[0];
                 const incoming = activity.incomingItems?.[0];

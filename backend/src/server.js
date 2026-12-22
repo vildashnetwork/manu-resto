@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import mongoose from 'mongoose';
+import { startKeepAlive } from './keep-alive.js';
 import { startNotificationScheduler } from './scheduler.js';
 
 const port = Number(process.env.PORT || 3000);
@@ -17,6 +18,7 @@ try {
   const { default: app } = await import('./app.js');
   app.listen(port, '0.0.0.0', () => {
     console.log(`Manu's Resto API listening on port ${port}`);
+    startKeepAlive();
   });
 } catch (error) {
   console.error('Could not start the API or connect to MongoDB.', error);

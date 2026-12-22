@@ -15,6 +15,8 @@ Express and MongoDB backend for the Expo frontend in `../frontend`.
 
 The frontend currently uses `https://manuapi.vildashnetwork.com/api`. For local development set `EXPO_PUBLIC_API_URL=http://localhost:3000/api` in the frontend environment.
 
+On Render, the backend automatically pings its health endpoint every 10 minutes to reduce cold starts on free web services. Set `KEEP_ALIVE_URL` to override the target, `KEEP_ALIVE_ENABLED=false` to disable it, or `KEEP_ALIVE_ENABLED=true` to enable it outside Render. Render free services can still spin down or be suspended under plan limits; use a paid instance if uptime is critical.
+
 ## Seed mock drinks
 
 `data/mock-drinks.json` is an example catalog with drink images, sample FCFA retail prices, and 12 opening units per product. The names and images are based on public beverage catalogs where available; prices are mock values, not verified current shop prices. “Planet Energy Drink” is a mock catalog entry and should be replaced if it does not match the actual product you sell.

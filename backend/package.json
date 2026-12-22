@@ -8,7 +8,7 @@
     "dev": "node --watch src/server.js",
     "seed:drinks": "node scripts/seed-drinks.js",
     "seed:meals": "node scripts/seed-meals.js",
-    "check": "node --check src/server.js && node --check src/app.js && node --check src/models.js && node --check src/routes.js && node --check src/ai.js && node --check src/email.js && node --check src/scheduler.js && node --check scripts/seed-drinks.js && node --check scripts/seed-meals.js",
+    "check": "node --check src/server.js && node --check src/app.js && node --check src/models.js && node --check src/routes.js && node --check src/ai.js && node --check src/email.js && node --check src/scheduler.js && node --check src/keep-alive.js && node --check scripts/seed-drinks.js && node --check scripts/seed-meals.js",
     "test": "node --test test/ai.test.js test/email.test.js test/scheduler.test.js test/stock-intake.test.js"
   },
   "dependencies": {
@@ -16,6 +16,7 @@
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
     "helmet": "^8.0.0",
-    "mongoose": "^8.9.5"
+    "mongoose": "^8.9.5",
+    "node-cron": "^4.6.0"
   }
 }

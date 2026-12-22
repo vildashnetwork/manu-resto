@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import multer from 'multer';
 import mongoose from 'mongoose';
 import {
   AIMessage,
@@ -16,7 +17,7 @@ import {
   StockIntake,
   StockMovement,
 } from './models.js';
-import { askManuAI, getAIProviders } from './ai.js';
+import { askManuAI, getAIProviders, transcribeAudio } from './ai.js';
 import { notifyAdmin, notifyUrgentAdmin, sendTestEmail } from './email.js';
 
 const router = Router();
@@ -28,6 +29,21 @@ const NOTIFICATION_PREFERENCES = [
 ];
 let lastTestEmailAt = 0;
 const now = () => Date.now();
+const AUDIO_MIME_TYPES = new Set([
+  'audio/m4a', 'audio/mp4', 'audio/mpeg', 'audio/ogg', 'audio/wav', 'audio/webm',
+]);
+const audioUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 24 * 1024 * 1024, files: 1, fields: 0, parts: 1 },
+  fileFilter(req, file, callback) {
+    const mimeType = file.mimetype.split(';', 1)[0].trim().toLowerCase();
+    if (!AUDIO_MIME_TYPES.has(mimeType)) {
+      callback(httpError(400, 'Upload a voice recording in a supported audio format.'));
+      return;
+    }
+    callback(null, true);
+  },
+});
 
 function httpError(status, message, code, details) {
   const error = new Error(message);
@@ -39,6 +55,20 @@ function httpError(status, message, code, details) {
 
 function asyncRoute(handler) {
   return (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
+}
+
+function receiveVoiceAudio(req, res, next) {
+  audioUpload.single('audio')(req, res, (error) => {
+    if (!error) return next();
+    if (error instanceof multer.MulterError) {
+      const tooLarge = error.code === 'LIMIT_FILE_SIZE';
+      return next(httpError(
+        tooLarge ? 413 : 400,
+        tooLarge ? 'Voice recordings must be smaller than 24 MB.' : 'Upload one audio recording using the audio field.',
+      ));
+    }
+    return next(error);
+  });
 }
 
 function isId(value) {
@@ -284,6 +314,12 @@ router.post('/notifications/read-all', asyncRoute(async (req, res) => {
 
 router.get('/ai/providers', asyncRoute(async (req, res) => {
   res.json({ providers: getAIProviders() });
+}));
+
+router.post('/ai/transcriptions', receiveVoiceAudio, asyncRoute(async (req, res) => {
+  if (!req.file?.buffer) throw httpError(400, 'Record a voice question before transcribing it.');
+  const transcription = await transcribeAudio(req.file.buffer, req.file.mimetype);
+  res.json({ transcription });
 }));
 
 router.get('/ai/threads', asyncRoute(async (req, res) => {

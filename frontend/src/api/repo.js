@@ -1,12 +1,14 @@
+import { Platform } from 'react-native';
 import { BACKEND_URL } from '../config/backend';
 import { METHODS } from '../theme';
 
 async function request(path, options = {}) {
+  const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData;
   const response = await fetch(`${BACKEND_URL}${path}`, {
     ...options,
     headers: {
       Accept: 'application/json',
-      ...(options.body ? { 'Content-Type': 'application/json' } : {}),
+      ...(options.body && !isFormData ? { 'Content-Type': 'application/json' } : {}),
       ...options.headers,
     },
   });
@@ -419,6 +421,30 @@ export async function sendAIMessage(threadId, { content, replyTo, provider }) {
     ...(replyTo ? { replyTo } : {}),
     ...(provider ? { provider } : {}),
   }), 'message response');
+}
+
+export async function transcribeAudio(uri) {
+  if (!uri) throw new Error('Record a voice question before transcribing it.');
+  const form = new FormData();
+  if (Platform.OS === 'web') {
+    const response = await fetch(uri);
+    if (!response.ok) throw new Error('The voice recording could not be read.');
+    const audio = await response.blob();
+    const mimeType = audio.type || 'audio/webm';
+    const extension = mimeType.includes('mp4') || mimeType.includes('m4a')
+      ? 'm4a'
+      : mimeType.includes('wav') ? 'wav'
+        : mimeType.includes('ogg') ? 'ogg'
+          : mimeType.includes('mpeg') ? 'mp3' : 'webm';
+    form.append('audio', audio, `voice-question.${extension}`);
+  } else {
+    form.append('audio', {
+      uri,
+      name: 'voice-question.m4a',
+      type: 'audio/mp4',
+    });
+  }
+  return entity(await request('/ai/transcriptions', { method: 'POST', body: form }), 'transcription');
 }
 
 export async function deleteAIThread(threadId) {

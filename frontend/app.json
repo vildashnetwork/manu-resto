@@ -10,6 +10,13 @@
     "backgroundColor": "#1E3A2B",
     "plugins": [
       "expo-router",
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "Allow Manu's Resto Manager to record voice questions for ManuAI.",
+          "enableBackgroundPlayback": false
+        }
+      ],
       "expo-sqlite",
       "expo-font",
       [

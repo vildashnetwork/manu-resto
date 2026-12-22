@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { AI_TOOLS, buildBusinessTrend, buildCustomerAccountFacts, getAIProviders, resolvePeriod, askManuAI } from '../src/ai.js';
+import app from '../src/app.js';
+import { AI_TOOLS, buildBusinessTrend, buildCustomerAccountFacts, getAIProviders, resolvePeriod, askManuAI, transcribeAudio } from '../src/ai.js';
 
 const NOW = Date.UTC(2026, 11, 3, 14, 15);
 const DAY = 24 * 60 * 60 * 1000;
@@ -35,6 +36,98 @@ test('ManuAI reports customer debt separately from credit limit and available cr
     availableCredit: null,
     overLimitBy: 0,
   });
+});
+
+test('Groq voice transcription uploads audio server-side and returns text and language', async () => {
+  const previous = {
+    fetch: globalThis.fetch,
+    apiKey: process.env.GROQ_API_KEY,
+    model: process.env.GROQ_STT_MODEL,
+  };
+  process.env.GROQ_API_KEY = 'private-test-groq-key';
+  process.env.GROQ_STT_MODEL = 'whisper-test-model';
+  globalThis.fetch = async (url, options) => {
+    assert.equal(url, 'https://api.groq.com/openai/v1/audio/transcriptions');
+    assert.equal(options.headers.Authorization, 'Bearer private-test-groq-key');
+    assert.equal(options.body.get('model'), 'whisper-test-model');
+    assert.equal(options.body.get('response_format'), 'verbose_json');
+    assert.equal(options.body.get('file').name, 'voice-question.m4a');
+    return new Response(JSON.stringify({ text: 'Combien James doit-il ?', language: 'french' }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  };
+
+  try {
+    assert.deepEqual(await transcribeAudio(Buffer.from('test audio'), 'audio/mp4'), {
+      text: 'Combien James doit-il ?',
+      language: 'french',
+    });
+  } finally {
+    globalThis.fetch = previous.fetch;
+    if (previous.apiKey === undefined) delete process.env.GROQ_API_KEY;
+    else process.env.GROQ_API_KEY = previous.apiKey;
+    if (previous.model === undefined) delete process.env.GROQ_STT_MODEL;
+    else process.env.GROQ_STT_MODEL = previous.model;
+  }
+});
+
+test('Groq voice transcription reports a missing backend API key', async () => {
+  const previous = process.env.GROQ_API_KEY;
+  delete process.env.GROQ_API_KEY;
+  try {
+    await assert.rejects(
+      transcribeAudio(Buffer.from('test audio'), 'audio/mp4'),
+      (error) => error.status === 503 && /GROQ_API_KEY/.test(error.message),
+    );
+  } finally {
+    if (previous === undefined) delete process.env.GROQ_API_KEY;
+    else process.env.GROQ_API_KEY = previous;
+  }
+});
+
+test('voice transcription endpoint validates multipart audio and returns the transcript', async () => {
+  const previous = {
+    fetch: globalThis.fetch,
+    apiKey: process.env.GROQ_API_KEY,
+  };
+  process.env.GROQ_API_KEY = 'private-test-groq-key';
+  globalThis.fetch = async (url, options) => {
+    if (url === 'https://api.groq.com/openai/v1/audio/transcriptions') {
+      return new Response(JSON.stringify({ text: 'How much does James owe?', language: 'english' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return previous.fetch(url, options);
+  };
+
+  const server = app.listen(0, '127.0.0.1');
+  try {
+    await new Promise((resolve, reject) => {
+      server.once('listening', resolve);
+      server.once('error', reject);
+    });
+    const address = server.address();
+    const url = `http://127.0.0.1:${address.port}/api/ai/transcriptions`;
+    const invalidForm = new FormData();
+    invalidForm.append('audio', new Blob(['not audio'], { type: 'text/plain' }), 'voice-question.txt');
+    const invalidResponse = await previous.fetch(url, { method: 'POST', body: invalidForm });
+    assert.equal(invalidResponse.status, 400);
+
+    const form = new FormData();
+    form.append('audio', new Blob(['voice data'], { type: 'audio/mp4' }), 'voice-question.m4a');
+    const response = await previous.fetch(url, { method: 'POST', body: form });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), {
+      transcription: { text: 'How much does James owe?', language: 'english' },
+    });
+  } finally {
+    await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    globalThis.fetch = previous.fetch;
+    if (previous.apiKey === undefined) delete process.env.GROQ_API_KEY;
+    else process.env.GROQ_API_KEY = previous.apiKey;
+  }
 });
 
 test('ManuAI tools provide bounded read-only business data lookups', () => {

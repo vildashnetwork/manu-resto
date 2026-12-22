@@ -7,12 +7,14 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
+import { AudioModule, RecordingPresets, setAudioModeAsync, useAudioRecorder, useAudioRecorderState } from 'expo-audio';
+import * as Speech from 'expo-speech';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Empty, useLoad } from '../src/components/ui';
 import AIMessageContent from '../src/components/AIMessageContent';
 import AIQuickAnswers from '../src/components/AIQuickAnswers';
 import {
-  createAIThread, deleteAIThread, getAIProviders, getAIThread, getAIThreads, sendAIMessage,
+  createAIThread, deleteAIThread, getAIProviders, getAIThread, getAIThreads, sendAIMessage, transcribeAudio,
 } from '../src/api/repo';
 import { fmtDateTime, uid } from '../src/utils';
 import { colors } from '../src/theme';
@@ -109,6 +111,40 @@ function ActionIcon({ name, label, onPress }) {
   );
 }
 
+function speechLocale(language) {
+  const locales = {
+    english: 'en-US',
+    french: 'fr-FR',
+    spanish: 'es-ES',
+    portuguese: 'pt-PT',
+    german: 'de-DE',
+    italian: 'it-IT',
+  };
+  return locales[String(language || '').toLowerCase()];
+}
+
+function speechChunks(content) {
+  const text = String(content || '')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/^\s*\|?[-:| ]+\|?\s*$/gm, '')
+    .replace(/[|*_~#>`]/g, '')
+    .replace(/https?:\/\/\S+/g, ' link ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const limit = Math.max(100, (Number(Speech.maxSpeechInputLength) || 2000) - 100);
+  const chunks = [];
+  let remaining = text;
+  while (remaining.length > limit) {
+    let splitAt = remaining.lastIndexOf(' ', limit);
+    if (splitAt < limit * 0.6) splitAt = limit;
+    chunks.push(remaining.slice(0, splitAt).trim());
+    remaining = remaining.slice(splitAt).trim();
+  }
+  if (remaining) chunks.push(remaining);
+  return chunks;
+}
+
 export default function ManuAI() {
   const [threads, reloadThreads, loadingThreads] = useLoad(getAIThreads);
   const [providers, setProviders] = useState([]);
@@ -123,16 +159,38 @@ export default function ManuAI() {
   const [quickAnswersOpen, setQuickAnswersOpen] = useState(false);
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [sending, setSending] = useState(false);
+  const [transcribing, setTranscribing] = useState(false);
+  const [speaking, setSpeaking] = useState(false);
   const [sendError, setSendError] = useState('');
+  const [speechLanguage, setSpeechLanguage] = useState('');
   const listRef = useRef(null);
   const inputRef = useRef(null);
   const rootRef = useRef(null);
+  const audioRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
+  const recorderState = useAudioRecorderState(audioRecorder);
+  const audioRecorderRef = useRef(audioRecorder);
+  audioRecorderRef.current = audioRecorder;
+  const recordingRef = useRef(false);
+  const speechTokenRef = useRef(0);
+  const speechLanguageRef = useRef('');
   const insets = useSafeAreaInsets();
   const { inset: kbInset, open: kbOpen } = useKeyboardInset(rootRef);
 
   const currentThread = (threads || []).find((thread) => thread.id === threadId);
   const canSend = !!draft.trim() && !sending;
   const currentProvider = providers.find((provider) => provider.id === selectedProvider);
+
+  useEffect(() => {
+    speechLanguageRef.current = speechLanguage;
+  }, [speechLanguage]);
+
+  useEffect(() => () => {
+    speechTokenRef.current += 1;
+    Speech.stop().catch((error) => console.error('Could not stop ManuAI speech playback.', error));
+    if (recordingRef.current) {
+      audioRecorderRef.current.stop().catch((error) => console.error('Could not stop the voice recording.', error));
+    }
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -238,7 +296,89 @@ export default function ManuAI() {
     }
   }
 
-  async function send(text = draft) {
+  function speakAnswer(content, language = speechLanguageRef.current) {
+    const chunks = speechChunks(content);
+    if (!chunks.length) return;
+    const token = speechTokenRef.current + 1;
+    speechTokenRef.current = token;
+    const locale = speechLocale(language);
+    setSpeaking(true);
+
+    const speakNext = () => {
+      if (speechTokenRef.current !== token) return;
+      const chunk = chunks.shift();
+      if (!chunk) {
+        setSpeaking(false);
+        return;
+      }
+      Speech.speak(chunk, {
+        ...(locale ? { language: locale } : {}),
+        onDone: speakNext,
+        onStopped: () => {
+          if (speechTokenRef.current === token) setSpeaking(false);
+        },
+        onError: (error) => {
+          if (speechTokenRef.current !== token) return;
+          setSpeaking(false);
+          Alert.alert('Cannot speak response', error.message || 'Check that your device has a speech voice installed.');
+        },
+      });
+    };
+    speakNext();
+  }
+
+  async function stopSpeech() {
+    speechTokenRef.current += 1;
+    try {
+      await Speech.stop();
+    } finally {
+      setSpeaking(false);
+    }
+  }
+
+  async function startVoiceRecording() {
+    if (transcribing || (sending && !speaking) || recordingRef.current) return;
+    try {
+      setSendError('');
+      if (speaking) await stopSpeech();
+      const permission = await AudioModule.requestRecordingPermissionsAsync();
+      if (!permission.granted) {
+        Alert.alert('Microphone permission needed', 'Allow microphone access to ask ManuAI a voice question.');
+        return;
+      }
+      await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
+      await audioRecorder.prepareToRecordAsync();
+      audioRecorder.record();
+      recordingRef.current = true;
+    } catch (error) {
+      recordingRef.current = false;
+      setSendError(error.message || 'Could not start voice recording.');
+    }
+  }
+
+  async function finishVoiceRecording() {
+    if (!recordingRef.current) return;
+    recordingRef.current = false;
+    setTranscribing(true);
+    setSendError('');
+    try {
+      await audioRecorder.stop();
+      await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true });
+      const transcription = await transcribeAudio(audioRecorder.uri);
+      const text = transcription.text?.trim();
+      if (!text) throw new Error('No speech was detected. Try again and speak clearly.');
+      setSpeechLanguage(transcription.language || '');
+      setDraft(text);
+      setTranscribing(false);
+      await send(text, { speakResponse: true, language: transcription.language });
+    } catch (error) {
+      setSendError(error.message || 'Could not transcribe the voice recording.');
+    } finally {
+      setTranscribing(false);
+    }
+  }
+
+  async function send(text = draft, options = {}) {
     const content = (typeof text === 'string' ? text : draft).trim();
     if (!content || sending) return;
     setSending(true);
@@ -267,6 +407,7 @@ export default function ManuAI() {
       setSelectedProvider(result.thread.provider || selectedProvider);
       setReplyTo(null);
       await reloadThreads();
+      if (options.speakResponse) speakAnswer(result.assistantMessage.content, options.language);
     } catch (error) {
       setMessages((current) => current.filter((message) => message.id !== temporaryId));
       setDraft(content);
@@ -313,6 +454,17 @@ export default function ManuAI() {
         ) : null}
         <View style={s.assistantActions}>
           <ActionIcon name="copy-outline" label="Copy message" onPress={() => copyMessage(item)} />
+          <ActionIcon
+            name={speaking ? 'stop-circle-outline' : 'volume-high-outline'}
+            label={speaking ? 'Stop speaking' : 'Read response aloud'}
+            onPress={() => {
+              if (speaking) {
+                stopSpeech().catch((error) => Alert.alert('Cannot stop speech', error.message || 'Please try again.'));
+              } else {
+                speakAnswer(item.content);
+              }
+            }}
+          />
           <ActionIcon name="return-up-back-outline" label="Reply to message" onPress={() => { setReplyTo(item); inputRef.current?.focus(); }} />
           <Text style={s.providerByline}>{PROVIDER_NAMES[item.provider] || item.provider || 'ManuAI'}</Text>
           <Text style={s.messageTime}>{fmtDateTime(item.created_at)}</Text>
@@ -449,6 +601,27 @@ export default function ManuAI() {
               style={s.input}
             />
             <Pressable
+              onPress={() => recorderState.isRecording || recordingRef.current ? finishVoiceRecording() : startVoiceRecording()}
+              disabled={transcribing || (sending && !speaking)}
+              accessibilityRole="button"
+              accessibilityLabel={recorderState.isRecording || recordingRef.current
+                ? 'Stop recording and send voice question'
+                : speaking ? 'Interrupt speech and ask a voice question' : 'Ask ManuAI by voice'}
+              style={[
+                s.voiceButton,
+                (recorderState.isRecording || recordingRef.current) && s.voiceButtonRecording,
+                (transcribing || (sending && !speaking)) && s.sendButtonOff,
+              ]}
+            >
+              {transcribing
+                ? <ActivityIndicator size="small" color={C.accent} />
+                : <Ionicons
+                  name={recorderState.isRecording || recordingRef.current ? 'stop' : 'mic-outline'}
+                  size={19}
+                  color={recorderState.isRecording || recordingRef.current ? '#fff' : C.accent}
+                />}
+            </Pressable>
+            <Pressable
               onPress={() => send()}
               disabled={!canSend}
               accessibilityRole="button"
@@ -460,6 +633,13 @@ export default function ManuAI() {
                 : <Ionicons name="arrow-up" size={20} color={canSend ? '#fff' : '#fff'} />}
             </Pressable>
           </View>
+          {recorderState.isRecording || recordingRef.current ? (
+            <Text style={s.voiceStatus}>Listening… Tap stop when you are done.</Text>
+          ) : transcribing ? (
+            <Text style={s.voiceStatus}>Transcribing your question…</Text>
+          ) : speaking ? (
+            <Text style={s.voiceStatus}>Speaking answer — tap the microphone to interrupt.</Text>
+          ) : null}
           <View style={s.providerPickerHeader}>
             <Text style={s.providerPickerLabel}>MANUAI TRAINERS</Text>
             <Text style={s.providerPickerHint}>{currentProvider ? currentProvider.model : 'Choose an enabled provider'}</Text>
@@ -601,6 +781,9 @@ const s = StyleSheet.create({
   composerArea: { paddingTop: 6, paddingHorizontal: 12, backgroundColor: C.bg },
   composer: { flexDirection: 'row', alignItems: 'flex-end', backgroundColor: C.surface, borderWidth: 1, borderColor: C.line, borderRadius: 26, paddingLeft: 8, paddingRight: 6, paddingVertical: 6 },
   input: { flex: 1, maxHeight: 130, minHeight: 36, paddingHorizontal: 10, paddingTop: Platform.OS === 'ios' ? 8 : 6, paddingBottom: Platform.OS === 'ios' ? 8 : 6, color: C.ink, fontSize: 16, lineHeight: 22 },
+  voiceButton: { width: 36, height: 36, borderRadius: 18, backgroundColor: '#E8EFEA', alignItems: 'center', justifyContent: 'center', marginLeft: 4 },
+  voiceButtonRecording: { backgroundColor: C.danger },
+  voiceStatus: { color: C.accentMid, fontSize: 11, paddingHorizontal: 14, paddingTop: 6 },
   sendButton: { width: 36, height: 36, borderRadius: 18, backgroundColor: C.accent, alignItems: 'center', justifyContent: 'center', marginLeft: 6 },
   sendButtonOff: { backgroundColor: '#B9C9BF' },
   providerPickerHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingHorizontal: 5, paddingTop: 10, paddingBottom: 5 },

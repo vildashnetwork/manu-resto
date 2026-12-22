@@ -818,3 +818,85 @@ export async function askManuAI(messages, providerId = 'openrouter') {
   throw error;
 }
 
+export async function transcribeAudio(audioBuffer, mimeType) {
+  const apiKey = process.env.GROQ_API_KEY;
+  if (!apiKey) {
+    const error = new Error('Voice questions are unavailable. Add GROQ_API_KEY to the backend environment.');
+    error.status = 503;
+    error.expose = true;
+    throw error;
+  }
+
+  const extensions = {
+    'audio/mp4': 'm4a',
+    'audio/m4a': 'm4a',
+    'audio/webm': 'webm',
+    'audio/wav': 'wav',
+    'audio/ogg': 'ogg',
+    'audio/mpeg': 'mp3',
+  };
+  const normalizedMimeType = String(mimeType || '').split(';', 1)[0].trim().toLowerCase();
+  const extension = extensions[normalizedMimeType];
+  if (!extension) {
+    const error = new Error('This audio format is not supported.');
+    error.status = 400;
+    error.expose = true;
+    throw error;
+  }
+
+  let response;
+  try {
+    const form = new FormData();
+    form.append('file', new Blob([audioBuffer], { type: normalizedMimeType }), `voice-question.${extension}`);
+    form.append('model', process.env.GROQ_STT_MODEL || 'whisper-large-v3-turbo');
+    form.append('response_format', 'verbose_json');
+    response = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${apiKey}` },
+      body: form,
+      signal: AbortSignal.timeout(60000),
+    });
+  } catch (cause) {
+    const error = new Error('Groq speech recognition is temporarily unavailable. Please try again.');
+    error.status = 502;
+    error.expose = true;
+    error.cause = cause;
+    throw error;
+  }
+
+  if (!response.ok) {
+    const messages = {
+      401: 'Groq rejected its API key. Replace GROQ_API_KEY in the backend environment.',
+      413: 'Groq rejected this recording because it is too large.',
+      429: 'Groq speech recognition is rate-limited or out of quota. Please try again later.',
+    };
+    const error = new Error(messages[response.status] || 'Groq could not transcribe this recording. Please try again.');
+    error.status = response.status === 429 ? 429 : response.status === 413 ? 413 : 502;
+    error.expose = true;
+    throw error;
+  }
+
+  let result;
+  try {
+    result = await response.json();
+  } catch (cause) {
+    const error = new Error('Groq returned an invalid speech recognition response.');
+    error.status = 502;
+    error.expose = true;
+    error.cause = cause;
+    throw error;
+  }
+
+  if (typeof result.text !== 'string' || !result.text.trim()) {
+    const error = new Error('No speech was detected. Try again and speak clearly.');
+    error.status = 422;
+    error.expose = true;
+    throw error;
+  }
+
+  return {
+    text: result.text.trim(),
+    language: typeof result.language === 'string' ? result.language : '',
+  };
+}
+

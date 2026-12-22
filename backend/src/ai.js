@@ -114,6 +114,14 @@ function responseText(content) {
     .trim();
 }
 
+function serializeToolResult(name, result) {
+  const content = JSON.stringify(result);
+  if (content.length <= 24000) return content;
+  return JSON.stringify({
+    error: `The ${name} result is too large to analyze safely. Narrow the question and try again.`,
+  });
+}
+
 async function requestAssistantMessage(provider, messages, includeTools = true) {
   let response;
   try {
@@ -178,7 +186,7 @@ export const AI_TOOLS = [
     type: 'function',
     function: {
       name: 'search_customers',
-      description: 'Search customer names, phone numbers, or customer codes and return their current balances.',
+      description: 'Search customer names, phone numbers, or customer codes and return current debt, credit limit, and available credit as separate clearly labeled values.',
       parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'], additionalProperties: false },
     },
   },
@@ -186,7 +194,7 @@ export const AI_TOOLS = [
     type: 'function',
     function: {
       name: 'get_customer_history',
-      description: 'Get a customer account, sales, payments, settlements, and debt ledger. Search by customer name, phone, or code.',
+      description: 'Use for any question about a specific customer’s amount owed, credit limit, purchases, goods brought in as payment, payments, or account history. Returns exact current debt separately from credit limit and complete lifetime purchases grouped by product. Search by customer name, phone, or code.',
       parameters: { type: 'object', properties: { customer: { type: 'string' } }, required: ['customer'], additionalProperties: false },
     },
   },
@@ -318,6 +326,19 @@ function searchRegex(query) {
   return new RegExp(value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
 }
 
+export function buildCustomerAccountFacts(customer) {
+  const currentBalance = Number.isFinite(Number(customer.balance)) ? Number(customer.balance) : 0;
+  const creditLimit = Number.isFinite(Number(customer.creditLimit)) ? Math.max(0, Number(customer.creditLimit)) : 0;
+  return {
+    currentBalance,
+    amountOwed: Math.max(0, currentBalance),
+    creditInFavor: Math.max(0, -currentBalance),
+    creditLimit,
+    availableCredit: creditLimit > 0 ? Math.max(0, creditLimit - currentBalance) : null,
+    overLimitBy: creditLimit > 0 ? Math.max(0, currentBalance - creditLimit) : 0,
+  };
+}
+
 function boundedLimit(value, fallback = 30, maximum = 100) {
   return Number.isSafeInteger(value) ? Math.min(maximum, Math.max(1, value)) : fallback;
 }
@@ -400,35 +421,184 @@ async function customerHistory(query) {
     $or: [{ name: regex }, { phone: regex }, { code: regex }],
   }).select('name phone code balance creditLimit notes').sort({ name: 1 }).limit(10).lean();
   if (customers.length === 0) return { matches: [] };
-  if (customers.length > 1) return { matches: customers.map((customer) => ({ id: String(customer._id), ...customer })) };
+  if (customers.length > 1) {
+    return {
+      matches: customers.map((customer) => ({
+        id: String(customer._id),
+        name: customer.name,
+        phone: customer.phone,
+        code: customer.code,
+        account: buildCustomerAccountFacts(customer),
+      })),
+    };
+  }
 
   const customer = customers[0];
-  const [sales, payments, ledger, activities] = await Promise.all([
-    Sale.find({ customerId: customer._id }).sort({ created_at: -1 }).limit(50).lean(),
-    Payment.find({ customerId: customer._id }).sort({ created_at: -1 }).limit(100).lean(),
-    Ledger.find({ customerId: customer._id }).sort({ created_at: -1 }).limit(100).lean(),
-    CustomerActivity.find({ customerId: customer._id, type: 'goods_settlement' }).sort({ created_at: -1 }).limit(50).lean(),
+  const [salesAggregate, recentSales, paymentSummary, recentPayments, debtLedgerSummary, recentDebtLedger, settlementAggregate, recentSettlements] = await Promise.all([
+    Sale.aggregate([
+      { $match: { customerId: customer._id } },
+      {
+        $facet: {
+          totals: [
+            { $match: { status: 'completed' } },
+            { $group: {
+              _id: null,
+              completedSaleCount: { $sum: 1 },
+              totalValue: { $sum: '$total' },
+              paidAtSale: { $sum: '$paid_amount' },
+              creditAtSale: { $sum: '$credit_amount' },
+            } },
+          ],
+          items: [
+            { $match: { status: 'completed' } },
+            { $unwind: '$items' },
+            { $group: {
+              _id: '$items.product_name',
+              quantity: { $sum: '$items.qty' },
+              totalValue: { $sum: '$items.line_total' },
+            } },
+            { $sort: { totalValue: -1, _id: 1 } },
+          ],
+          cancelled: [
+            { $match: { status: 'cancelled' } },
+            { $count: 'saleCount' },
+          ],
+        },
+      },
+    ]),
+    Sale.find({ customerId: customer._id, status: 'completed' })
+      .sort({ created_at: -1 }).limit(10)
+      .select('receipt_no created_at total paid_amount credit_amount').lean(),
+    Payment.aggregate([
+      { $match: { customerId: customer._id } },
+      { $group: {
+        _id: { kind: '$kind', method: '$method', status: '$status' },
+        count: { $sum: 1 },
+        amount: { $sum: '$amount' },
+      } },
+      { $sort: { '_id.kind': 1, '_id.status': 1, '_id.method': 1 } },
+    ]),
+    Payment.find({ customerId: customer._id }).sort({ created_at: -1 }).limit(10)
+      .select('kind method amount status created_at').lean(),
+    Ledger.aggregate([
+      { $match: { customerId: customer._id } },
+      { $group: { _id: '$type', count: { $sum: 1 }, netAmount: { $sum: '$amount' } } },
+      { $sort: { _id: 1 } },
+    ]),
+    Ledger.find({ customerId: customer._id }).sort({ created_at: -1 }).limit(10)
+      .select('type amount note created_at').lean(),
+    CustomerActivity.aggregate([
+      { $match: { customerId: customer._id, type: 'goods_settlement' } },
+      {
+        $facet: {
+          totals: [
+            { $group: {
+              _id: null,
+              count: { $sum: 1 },
+              cashReceived: { $sum: '$cashAmount' },
+              goodsValue: { $sum: '$goodsValue' },
+              amountAppliedToDebt: { $sum: '$amountApplied' },
+            } },
+          ],
+          goods: [
+            { $unwind: '$incomingItems' },
+            { $group: {
+              _id: '$incomingItems.product_name',
+              quantity: { $sum: '$incomingItems.qty' },
+              value: { $sum: '$incomingItems.line_total' },
+            } },
+            { $sort: { value: -1, _id: 1 } },
+          ],
+        },
+      },
+    ]),
+    CustomerActivity.find({ customerId: customer._id, type: 'goods_settlement' })
+      .sort({ created_at: -1 }).limit(10)
+      .select('created_at cashAmount goodsValue amountApplied incomingItems').lean(),
   ]);
+  const sales = salesAggregate[0] || { totals: [], items: [], cancelled: [] };
+  const purchaseTotals = sales.totals[0] || {};
+  const settlements = settlementAggregate[0] || { totals: [], goods: [] };
+  const settlementTotals = settlements.totals[0] || {};
   return {
-    customer: { id: String(customer._id), name: customer.name, phone: customer.phone, code: customer.code, balance: customer.balance, creditLimit: customer.creditLimit, notes: customer.notes },
-    sales: sales.map((sale) => ({
-      receipt: sale.receipt_no,
-      date: sale.created_at,
-      status: sale.status,
-      total: sale.total,
-      paid: sale.paid_amount,
-      outstandingFromSale: sale.credit_amount,
-      items: sale.items.map((item) => ({ product: item.product_name, quantity: item.qty, unitPrice: item.unit_price, total: item.line_total })),
-    })),
-    payments: payments.map((payment) => ({ kind: payment.kind, method: payment.method, amount: payment.amount, date: payment.created_at, status: payment.status })),
-    debtLedger: ledger.map((entry) => ({ type: entry.type, amount: entry.amount, note: entry.note, date: entry.created_at })),
-    goodsSettlements: activities.map((activity) => ({
-      date: activity.created_at,
-      cash: activity.cashAmount,
-      goodsValue: activity.goodsValue,
-      amountApplied: activity.amountApplied,
-      goods: activity.incomingItems.map((item) => ({ product: item.product_name, quantity: item.qty, value: item.line_total })),
-    })),
+    customer: {
+      id: String(customer._id),
+      name: customer.name,
+      phone: customer.phone,
+      code: customer.code,
+      notes: customer.notes,
+      account: buildCustomerAccountFacts(customer),
+    },
+    purchases: {
+      completedSaleCount: purchaseTotals.completedSaleCount || 0,
+      cancelledSaleCount: sales.cancelled[0]?.saleCount || 0,
+      totalValue: purchaseTotals.totalValue || 0,
+      paidAtSale: purchaseTotals.paidAtSale || 0,
+      creditAtSale: purchaseTotals.creditAtSale || 0,
+      items: sales.items.map((item) => ({
+        product: item._id,
+        quantity: item.quantity,
+        totalValue: item.totalValue,
+      })),
+      recentSales: recentSales.map((sale) => ({
+        receipt: sale.receipt_no,
+        date: sale.created_at,
+        total: sale.total,
+        paid: sale.paid_amount,
+        creditAtSale: sale.credit_amount,
+      })),
+    },
+    payments: {
+      totals: paymentSummary.map((entry) => ({
+        kind: entry._id.kind,
+        method: entry._id.method,
+        status: entry._id.status,
+        count: entry.count,
+        amount: entry.amount,
+      })),
+      recent: recentPayments.map((payment) => ({
+        kind: payment.kind,
+        method: payment.method,
+        status: payment.status,
+        amount: payment.amount,
+        date: payment.created_at,
+      })),
+    },
+    debtLedger: {
+      totals: debtLedgerSummary.map((entry) => ({
+        type: entry._id,
+        count: entry.count,
+        netAmount: entry.netAmount,
+      })),
+      recent: recentDebtLedger.map((entry) => ({
+        type: entry.type,
+        amount: entry.amount,
+        note: entry.note,
+        date: entry.created_at,
+      })),
+    },
+    goodsSettlements: {
+      count: settlementTotals.count || 0,
+      cashReceived: settlementTotals.cashReceived || 0,
+      goodsValue: settlementTotals.goodsValue || 0,
+      amountAppliedToDebt: settlementTotals.amountAppliedToDebt || 0,
+      goods: settlements.goods.map((item) => ({
+        product: item._id,
+        quantity: item.quantity,
+        value: item.value,
+      })),
+      recent: recentSettlements.map((activity) => ({
+        date: activity.created_at,
+        cash: activity.cashAmount,
+        goodsValue: activity.goodsValue,
+        amountApplied: activity.amountApplied,
+        goods: activity.incomingItems.map((item) => ({
+          product: item.product_name,
+          quantity: item.qty,
+          value: item.line_total,
+        })),
+      })),
+    },
   };
 }
 
@@ -441,8 +611,11 @@ export async function runBusinessTool(name, args = {}) {
       $or: [{ name: regex }, { phone: regex }, { code: regex }],
     }).select('name phone code balance creditLimit').sort({ name: 1 }).limit(30).lean();
     return customers.map((customer) => ({
-      id: String(customer._id), name: customer.name, phone: customer.phone, code: customer.code,
-      balance: customer.balance, creditLimit: customer.creditLimit,
+      id: String(customer._id),
+      name: customer.name,
+      phone: customer.phone,
+      code: customer.code,
+      account: buildCustomerAccountFacts(customer),
     }));
   }
   if (name === 'get_customer_history') return customerHistory(args.customer);
@@ -550,7 +723,7 @@ async function askWithProvider(messages, providerId) {
   const context = [...messages];
   const usedTools = new Set();
   const charts = [];
-  const systemPrompt = `You are ManuAI, the friendly and practical business assistant for Manu's Resto. Answer in the user's language and format assistant messages with clear Markdown headings, short paragraphs, lists, and tables where useful. Use the database tools for questions about this business; never invent business figures. Explain calculations in FCFA and distinguish sales revenue, actual cash received, other money payments, goods accepted as payment, and outstanding debt. Goods received to settle existing debt are stock, not cash sales. Use get_stock_intakes for questions about quantities received or purchased into stock; these are reference data and do not add sales or cash. For advice, clearly separate observed data from your recommendation. If a customer search has multiple matches, ask which customer. Do not claim to change records; your tools are read-only. For requests for a chart, graph, curve, or trend, call get_business_trend and summarize the chart data accurately. Keep private customer details limited to what is needed to answer the user's question. The business timezone is ${TIME_ZONE}.`;
+  const systemPrompt = `You are ManuAI, the friendly and practical business assistant for Manu's Resto. Answer in the user's language and format assistant messages with clear Markdown headings, short paragraphs, lists, and tables where useful. Use the database tools for questions about this business; never invent business figures. For any question about a specific customer's debt, credit, purchases, or account history, always call get_customer_history before answering. Report current debt from customer.account.amountOwed; never confuse it with creditLimit, availableCredit, or creditAtSale. For purchases, use purchases.totalValue and the complete lifetime purchases.items totals; only completed sales count as purchases. If “brought/bought” is ambiguous, distinguish completed purchases from goodsSettlements.goods brought in as debt payment, and label both rather than combining them. Explain calculations in FCFA and distinguish sales revenue, actual cash received, other money payments, goods accepted as payment, and outstanding debt. Goods received to settle existing debt are stock, not purchases or cash sales. Use get_stock_intakes for questions about quantities received or purchased into stock; these are reference data and do not add sales or cash. For advice, clearly separate observed data from your recommendation. If a customer search has multiple matches, ask which customer. Do not claim to change records; your tools are read-only. For requests for a chart, graph, curve, or trend, call get_business_trend and summarize the chart data accurately. Keep private customer details limited to what is needed to answer the user's question. The business timezone is ${TIME_ZONE}.`;
   context.unshift({ role: 'system', content: systemPrompt });
 
   for (let turn = 0; turn < 6; turn += 1) {
@@ -608,7 +781,7 @@ async function askWithProvider(messages, providerId) {
         role: 'tool',
         tool_call_id: call.id,
         name,
-        content: JSON.stringify(result).slice(0, 24000),
+        content: serializeToolResult(name, result),
       });
     }
   }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { AI_TOOLS, buildBusinessTrend, getAIProviders, resolvePeriod, askManuAI } from '../src/ai.js';
+import { AI_TOOLS, buildBusinessTrend, buildCustomerAccountFacts, getAIProviders, resolvePeriod, askManuAI } from '../src/ai.js';
 
 const NOW = Date.UTC(2026, 11, 3, 14, 15);
 const DAY = 24 * 60 * 60 * 1000;
@@ -16,6 +16,25 @@ test('ManuAI periods use the business calendar in Africa/Douala', () => {
 
 test('ManuAI rejects unsupported date ranges', () => {
   assert.throws(() => resolvePeriod('future', NOW), /supported date period/);
+});
+
+test('ManuAI reports customer debt separately from credit limit and available credit', () => {
+  assert.deepEqual(buildCustomerAccountFacts({ balance: 12000, creditLimit: 50000 }), {
+    currentBalance: 12000,
+    amountOwed: 12000,
+    creditInFavor: 0,
+    creditLimit: 50000,
+    availableCredit: 38000,
+    overLimitBy: 0,
+  });
+  assert.deepEqual(buildCustomerAccountFacts({ balance: -2500, creditLimit: 0 }), {
+    currentBalance: -2500,
+    amountOwed: 0,
+    creditInFavor: 2500,
+    creditLimit: 0,
+    availableCredit: null,
+    overLimitBy: 0,
+  });
 });
 
 test('ManuAI tools provide bounded read-only business data lookups', () => {

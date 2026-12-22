@@ -52,16 +52,24 @@ const PROVIDERS = {
     name: 'Groq',
     apiKeyEnv: 'GROQ_API_KEY',
     modelEnv: 'GROQ_MODEL',
-    defaultModel: 'openai/gpt-oss-120b',
+    defaultModel: 'openai/gpt-oss-20b',
     endpoint: 'https://api.groq.com/openai/v1/chat/completions',
   },
 };
+
+function providerModel(provider) {
+  const configuredModel = process.env[provider.modelEnv];
+  if (provider.id === 'groq' && (
+    !configuredModel || configuredModel === 'openai/gpt-oss-120b'
+  )) return provider.defaultModel;
+  return configuredModel || provider.defaultModel;
+}
 
 export function getAIProviders() {
   return Object.values(PROVIDERS).map((provider) => ({
     id: provider.id,
     name: provider.name,
-    model: process.env[provider.modelEnv] || provider.defaultModel,
+    model: providerModel(provider),
     configured: Boolean(process.env[provider.apiKeyEnv]),
   }));
 }
@@ -84,7 +92,7 @@ function providerConfig(providerId) {
   return {
     ...provider,
     apiKey,
-    model: process.env[provider.modelEnv] || provider.defaultModel,
+    model: providerModel(provider),
   };
 }
 
@@ -725,6 +733,10 @@ async function askWithProvider(messages, providerId) {
   const charts = [];
   const systemPrompt = `You are ManuAI, the friendly and practical business assistant for Manu's Resto. Answer in the user's language and format assistant messages with clear Markdown headings, short paragraphs, lists, and tables where useful. Use the database tools for questions about this business; never invent business figures. For any question about a specific customer's debt, credit, purchases, or account history, always call get_customer_history before answering. Report current debt from customer.account.amountOwed; never confuse it with creditLimit, availableCredit, or creditAtSale. For purchases, use purchases.totalValue and the complete lifetime purchases.items totals; only completed sales count as purchases. If “brought/bought” is ambiguous, distinguish completed purchases from goodsSettlements.goods brought in as debt payment, and label both rather than combining them. Explain calculations in FCFA and distinguish sales revenue, actual cash received, other money payments, goods accepted as payment, and outstanding debt. Goods received to settle existing debt are stock, not purchases or cash sales. Use get_stock_intakes for questions about quantities received or purchased into stock; these are reference data and do not add sales or cash. For advice, clearly separate observed data from your recommendation. If a customer search has multiple matches, ask which customer. Do not claim to change records; your tools are read-only. For requests for a chart, graph, curve, or trend, call get_business_trend and summarize the chart data accurately. Keep private customer details limited to what is needed to answer the user's question. The business timezone is ${TIME_ZONE}.`;
   context.unshift({ role: 'system', content: systemPrompt });
+  context.unshift({
+    role: 'system',
+    content: 'For speed, request independent data tools together in one batch, reuse existing results, and keep the final answer concise.',
+  });
 
   for (let turn = 0; turn < 6; turn += 1) {
     let assistant = await requestAssistantMessage(provider, context);
@@ -761,7 +773,7 @@ async function askWithProvider(messages, providerId) {
 
     const callsToRun = calls.slice(0, 5);
     context.push({ ...assistant, tool_calls: callsToRun });
-    for (const call of callsToRun) {
+    const toolResults = await Promise.all(callsToRun.map(async (call) => {
       const name = call.function?.name;
       let args = {};
       try {
@@ -775,6 +787,9 @@ async function askWithProvider(messages, providerId) {
       } catch (error) {
         result = { error: error.message || 'The requested data could not be loaded.' };
       }
+      return { call, name, result };
+    }));
+    for (const { call, name, result } of toolResults) {
       usedTools.add(name);
       if (name === 'get_business_trend' && !result.error) charts.push(result);
       context.push({

@@ -406,8 +406,8 @@ export default function ManuAI() {
       setThreadId(result.thread.id);
       setSelectedProvider(result.thread.provider || selectedProvider);
       setReplyTo(null);
-      await reloadThreads();
       if (options.speakResponse) speakAnswer(result.assistantMessage.content, options.language);
+      await reloadThreads();
     } catch (error) {
       setMessages((current) => current.filter((message) => message.id !== temporaryId));
       setDraft(content);

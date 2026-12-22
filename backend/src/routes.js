@@ -32,15 +32,28 @@ const now = () => Date.now();
 const AUDIO_MIME_TYPES = new Set([
   'audio/m4a', 'audio/mp4', 'audio/mpeg', 'audio/ogg', 'audio/wav', 'audio/webm',
 ]);
+const AUDIO_MIME_BY_EXTENSION = {
+  m4a: 'audio/mp4',
+  mp4: 'audio/mp4',
+  mp3: 'audio/mpeg',
+  ogg: 'audio/ogg',
+  wav: 'audio/wav',
+  webm: 'audio/webm',
+};
 const audioUpload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 24 * 1024 * 1024, files: 1, fields: 0, parts: 1 },
   fileFilter(req, file, callback) {
-    const mimeType = file.mimetype.split(';', 1)[0].trim().toLowerCase();
-    if (!AUDIO_MIME_TYPES.has(mimeType)) {
+    const declaredMimeType = file.mimetype.split(';', 1)[0].trim().toLowerCase();
+    const extension = String(file.originalname || '').split('.').pop().toLowerCase();
+    const mimeType = AUDIO_MIME_TYPES.has(declaredMimeType)
+      ? declaredMimeType
+      : AUDIO_MIME_BY_EXTENSION[extension];
+    if (!mimeType) {
       callback(httpError(400, 'Upload a voice recording in a supported audio format.'));
       return;
     }
+    file.mimetype = mimeType;
     callback(null, true);
   },
 });

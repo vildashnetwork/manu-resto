@@ -38,6 +38,27 @@ test('ManuAI reports customer debt separately from credit limit and available cr
   });
 });
 
+test('ManuAI upgrades the legacy Groq 120B default while respecting intentional model overrides', () => {
+  const previous = {
+    apiKey: process.env.GROQ_API_KEY,
+    model: process.env.GROQ_MODEL,
+  };
+  process.env.GROQ_API_KEY = 'private-test-groq-key';
+  try {
+    process.env.GROQ_MODEL = 'openai/gpt-oss-120b';
+    assert.equal(getAIProviders().find((provider) => provider.id === 'groq').model, 'openai/gpt-oss-20b');
+    process.env.GROQ_MODEL = 'openai/gpt-oss-20b';
+    assert.equal(getAIProviders().find((provider) => provider.id === 'groq').model, 'openai/gpt-oss-20b');
+    process.env.GROQ_MODEL = 'custom/fast-model';
+    assert.equal(getAIProviders().find((provider) => provider.id === 'groq').model, 'custom/fast-model');
+  } finally {
+    if (previous.apiKey === undefined) delete process.env.GROQ_API_KEY;
+    else process.env.GROQ_API_KEY = previous.apiKey;
+    if (previous.model === undefined) delete process.env.GROQ_MODEL;
+    else process.env.GROQ_MODEL = previous.model;
+  }
+});
+
 test('Groq voice transcription uploads audio server-side and returns text and language', async () => {
   const previous = {
     fetch: globalThis.fetch,
@@ -94,6 +115,7 @@ test('voice transcription endpoint validates multipart audio and returns the tra
   process.env.GROQ_API_KEY = 'private-test-groq-key';
   globalThis.fetch = async (url, options) => {
     if (url === 'https://api.groq.com/openai/v1/audio/transcriptions') {
+      assert.equal(options.body.get('file').type, 'audio/mp4');
       return new Response(JSON.stringify({ text: 'How much does James owe?', language: 'english' }), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
@@ -116,7 +138,7 @@ test('voice transcription endpoint validates multipart audio and returns the tra
     assert.equal(invalidResponse.status, 400);
 
     const form = new FormData();
-    form.append('audio', new Blob(['voice data'], { type: 'audio/mp4' }), 'voice-question.m4a');
+    form.append('audio', new Blob(['voice data'], { type: 'application/octet-stream' }), 'voice-question.m4a');
     const response = await previous.fetch(url, { method: 'POST', body: form });
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), {
@@ -203,7 +225,7 @@ test('ManuAI lists only provider configuration status and routes calls to each c
     { id: 'deploy', key: 'DEPLOY_API_KEY', modelKey: 'DEPLOY_MODEL', model: 'test/deploy-model', url: 'https://api.deploy.com/api/v1/chat/completions' },
     { id: 'google', key: 'GOOGLE_AI_API_KEY', modelKey: 'GOOGLE_AI_MODEL', model: 'test/google-model', url: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions' },
     { id: 'aimlapi', key: 'AIMLAPI_API_KEY', modelKey: 'AIMLAPI_MODEL', model: 'test/aimlapi-model', url: 'https://api.aimlapi.com/v1/chat/completions' },
-    { id: 'groq', key: 'GROQ_API_KEY', modelKey: 'GROQ_MODEL', model: 'openai/gpt-oss-120b', url: 'https://api.groq.com/openai/v1/chat/completions' },
+    { id: 'groq', key: 'GROQ_API_KEY', modelKey: 'GROQ_MODEL', model: 'openai/gpt-oss-20b', url: 'https://api.groq.com/openai/v1/chat/completions' },
   ];
   const calls = [];
   for (const [index, provider] of expected.entries()) {

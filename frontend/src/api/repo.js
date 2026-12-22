@@ -144,6 +144,26 @@ export async function createStockExchange({ idempotencyKey, outgoingProductId, o
   }), 'activity');
 }
 
+export async function getSettlementActivities() {
+  return collection(await get('/settlements/activities'), 'activities');
+}
+
+export async function updateStockExchange(exchangeId, { outgoingProductId, outgoingQty, incomingProductId, incomingQty, customerName }) {
+  if (!exchangeId) throw new Error('Exchange ID is required');
+  return entity(await put(`/stock/exchanges/${encodeURIComponent(exchangeId)}`, {
+    outgoingProductId,
+    outgoingQty,
+    incomingProductId,
+    incomingQty,
+    customerName: customerName || null,
+  }), 'activity');
+}
+
+export async function deleteStockExchange(exchangeId) {
+  if (!exchangeId) throw new Error('Exchange ID is required');
+  return request(`/stock/exchanges/${encodeURIComponent(exchangeId)}`, { method: 'DELETE' });
+}
+
 export async function getCustomers() {
   return collection(await get('/customers'), 'customers').map(normalizeCustomer);
 }

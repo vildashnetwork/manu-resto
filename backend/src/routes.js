@@ -136,6 +136,43 @@ async function withTransaction(callback) {
   }
 }
 
+async function applyExchangeStockDeltas(deltas, session, action, activityId) {
+  const changes = [...deltas.entries()].filter(([, qty]) => qty !== 0);
+  if (!changes.length) return;
+  const ids = changes.map(([productId]) => productId);
+  const products = await Product.find({
+    _id: { $in: ids },
+    active: true,
+    tracked: true,
+  }).session(session);
+  if (products.length !== ids.length) {
+    throw httpError(409, 'All exchange products must remain active with stock tracking enabled.');
+  }
+
+  const movements = [];
+  for (const [productId, qty] of changes) {
+    const product = products.find((item) => String(item._id) === productId);
+    const nextStock = product.stock + qty;
+    if (!Number.isSafeInteger(nextStock) || nextStock < 0) {
+      throw httpError(409, `Not enough stock for ${product.name} to apply this exchange change.`);
+    }
+    const filter = { _id: product._id, active: true, tracked: true };
+    if (qty < 0) filter.stock = { $gte: Math.abs(qty) };
+    const updated = await Product.updateOne(filter, { $inc: { stock: qty } }, { session });
+    if (updated.modifiedCount !== 1) {
+      throw httpError(409, `Not enough stock for ${product.name} to apply this exchange change.`);
+    }
+    movements.push({
+      productId: product._id,
+      type: action,
+      qty,
+      note: action === 'exchange_edit' ? 'Stock adjusted while editing an exchange' : 'Stock adjusted while deleting an exchange',
+      refId: activityId,
+    });
+  }
+  await StockMovement.create(movements, { session, ordered: true });
+}
+
 router.get('/health', (req, res) => {
   res.json({ status: 'ok', database: mongoose.connection.readyState === 1 ? 'connected' : 'disconnected' });
 });
@@ -567,6 +604,15 @@ router.get('/stock/movements', asyncRoute(async (req, res) => {
   });
 }));
 
+router.get('/settlements/activities', asyncRoute(async (req, res) => {
+  const activities = await CustomerActivity.find({
+    type: { $in: ['goods_settlement', 'stock_exchange'] },
+  }).sort({ created_at: -1, _id: -1 }).lean();
+  res.json({
+    activities: activities.map((activity) => ({ ...activity, id: String(activity._id) })),
+  });
+}));
+
 router.post('/stock/exchanges', asyncRoute(async (req, res) => {
   const { idempotencyKey, outgoingProductId, outgoingQty, incomingProductId, incomingQty, customerName } = req.body;
   if (typeof idempotencyKey !== 'string' || !idempotencyKey.trim()) throw httpError(400, 'Idempotency key is required.');
@@ -637,6 +683,99 @@ router.post('/stock/exchanges', asyncRoute(async (req, res) => {
     }
     throw error;
   }
+}));
+
+router.put('/stock/exchanges/:id', asyncRoute(async (req, res) => {
+  if (!isId(req.params.id)) throw httpError(400, 'Invalid exchange ID.');
+  const { outgoingProductId, outgoingQty, incomingProductId, incomingQty, customerName } = req.body;
+  if (!isId(outgoingProductId) || !isId(incomingProductId) || outgoingProductId === incomingProductId) {
+    throw httpError(400, 'Choose two different valid products for the exchange.');
+  }
+  if (!Number.isSafeInteger(outgoingQty) || outgoingQty < 1 || !Number.isSafeInteger(incomingQty) || incomingQty < 1) {
+    throw httpError(400, 'Exchange quantities must be positive whole numbers.');
+  }
+  if (typeof customerName !== 'undefined' && customerName !== null && typeof customerName !== 'string') {
+    throw httpError(400, 'Customer name must be text.');
+  }
+
+  const activity = await withTransaction(async (session) => {
+    const current = await CustomerActivity.findOne({ _id: req.params.id, type: 'stock_exchange' }).session(session);
+    if (!current) throw httpError(404, 'Exchange not found.');
+    const productIds = new Set([
+      ...current.outgoingItems.map((item) => String(item.productId)),
+      ...current.incomingItems.map((item) => String(item.productId)),
+      outgoingProductId,
+      incomingProductId,
+    ]);
+    const products = await Product.find({
+      _id: { $in: [...productIds] },
+      active: true,
+      tracked: true,
+    }).session(session);
+    if (products.length !== productIds.size) {
+      throw httpError(409, 'All exchange products must remain active with stock tracking enabled.');
+    }
+
+    const outgoing = products.find((product) => String(product._id) === outgoingProductId);
+    const incoming = products.find((product) => String(product._id) === incomingProductId);
+    if (!Number.isSafeInteger(outgoing.price * outgoingQty) ||
+      !Number.isSafeInteger(incoming.price * incomingQty)) {
+      throw httpError(400, 'Exchange quantity or value is too large.');
+    }
+
+    const deltas = new Map([...productIds].map((productId) => [productId, 0]));
+    for (const item of current.outgoingItems) {
+      const productId = String(item.productId);
+      deltas.set(productId, deltas.get(productId) + item.qty);
+    }
+    for (const item of current.incomingItems) {
+      const productId = String(item.productId);
+      deltas.set(productId, deltas.get(productId) - item.qty);
+    }
+    deltas.set(outgoingProductId, deltas.get(outgoingProductId) - outgoingQty);
+    deltas.set(incomingProductId, deltas.get(incomingProductId) + incomingQty);
+    await applyExchangeStockDeltas(deltas, session, 'exchange_edit', String(current._id));
+
+    current.outgoingItems = [{
+      productId: outgoing._id,
+      product_name: outgoing.name,
+      unit_price: outgoing.price,
+      qty: outgoingQty,
+      line_total: outgoing.price * outgoingQty,
+    }];
+    current.incomingItems = [{
+      productId: incoming._id,
+      product_name: incoming.name,
+      unit_price: incoming.price,
+      qty: incomingQty,
+      line_total: incoming.price * incomingQty,
+    }];
+    current.customer_name = typeof customerName === 'string' ? customerName.trim() || null : null;
+    await current.save({ session });
+    return current;
+  });
+  res.json({ activity });
+}));
+
+router.delete('/stock/exchanges/:id', asyncRoute(async (req, res) => {
+  if (!isId(req.params.id)) throw httpError(400, 'Invalid exchange ID.');
+  const result = await withTransaction(async (session) => {
+    const activity = await CustomerActivity.findOne({ _id: req.params.id, type: 'stock_exchange' }).session(session);
+    if (!activity) throw httpError(404, 'Exchange not found.');
+    const deltas = new Map();
+    for (const item of activity.outgoingItems) {
+      const productId = String(item.productId);
+      deltas.set(productId, (deltas.get(productId) || 0) + item.qty);
+    }
+    for (const item of activity.incomingItems) {
+      const productId = String(item.productId);
+      deltas.set(productId, (deltas.get(productId) || 0) - item.qty);
+    }
+    await applyExchangeStockDeltas(deltas, session, 'exchange_delete', String(activity._id));
+    await activity.deleteOne({ session });
+    return { id: String(activity._id) };
+  });
+  res.json({ deleted: true, ...result });
 }));
 
 router.get('/customers', asyncRoute(async (req, res) => {

@@ -46,6 +46,7 @@ Set `EXPO_PUBLIC_API_URL` to the API root if it differs from the default (includ
 
 - `GET /products`, `POST /products`, `PUT /products/:id`, `DELETE /products/:id`
 - `POST /stock/movements`
+- `GET /settlements/activities`, `POST /stock/exchanges`, `PUT|DELETE /stock/exchanges/:id`
 - `GET /customers`, `GET /customers/:id`, `POST /customers`, `PUT /customers/:id`, `DELETE /customers/:id`, `GET /customers/:id/statement`
 - `POST /payments/repayments`
 - `POST /sales`, `GET /sales?limit=&from=&to=`, `POST /sales/:id/cancel`, `PUT /sales/:id/payment`

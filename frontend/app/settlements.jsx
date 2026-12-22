@@ -2,8 +2,9 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { Hero, Btn, Field, SearchBox, Row, Avatar, Empty, useLoad, ScreenShimmer, screenStyle, body } from '../src/components/ui';
-import { createStockExchange, getCustomers, getProducts, recordGoodsSettlement } from '../src/api/repo';
-import { fcfa, parseAmount, uid } from '../src/utils';
+import KeyboardSheet from '../src/components/KeyboardSheet';
+import { createStockExchange, deleteStockExchange, getCustomers, getProducts, getSettlementActivities, recordGoodsSettlement, updateStockExchange } from '../src/api/repo';
+import { fcfa, fmtDateTime, parseAmount, uid } from '../src/utils';
 import { colors } from '../src/theme';
 
 /* ---------- Small building blocks ---------- */
@@ -110,8 +111,8 @@ function ProductPicker({ title, products, selected, onSelect, excludeId }) {
 
 export default function Settlements() {
   const [data, reload, loading] = useLoad(async () => {
-    const [products, customers] = await Promise.all([getProducts(), getCustomers()]);
-    return { products: products.filter((product) => product.tracked), customers };
+    const [products, customers, activities] = await Promise.all([getProducts(), getCustomers(), getSettlementActivities()]);
+    return { products: products.filter((product) => product.tracked), customers, activities };
   });
   const [mode, setMode] = useState('debt');
   const [customerId, setCustomerId] = useState('');
@@ -125,6 +126,14 @@ export default function Settlements() {
   const [inQty, setInQty] = useState('1');
   const [exchangeCustomer, setExchangeCustomer] = useState('');
   const [busy, setBusy] = useState(false);
+  const [editingActivity, setEditingActivity] = useState(null);
+  const [editOutProductId, setEditOutProductId] = useState('');
+  const [editOutQty, setEditOutQty] = useState('1');
+  const [editInProductId, setEditInProductId] = useState('');
+  const [editInQty, setEditInQty] = useState('1');
+  const [editCustomer, setEditCustomer] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [deletingActivityId, setDeletingActivityId] = useState('');
   const [kbHeight, setKbHeight] = useState(0);
   const keyRef = useRef(uid());
 
@@ -149,6 +158,10 @@ export default function Settlements() {
   const exchangeIn = products.find((product) => product.id === inProductId);
   const exchangeOutCount = parseAmount(outQty);
   const exchangeInCount = parseAmount(inQty);
+  const editExchangeOut = products.find((product) => product.id === editOutProductId);
+  const editExchangeIn = products.find((product) => product.id === editInProductId);
+  const editExchangeOutCount = parseAmount(editOutQty);
+  const editExchangeInCount = parseAmount(editInQty);
   const matchingCustomers = useMemo(() => customers.filter((item) =>
     (item.name + ' ' + (item.phone || '') + ' ' + (item.code || '')).toLowerCase().includes(customerSearch.trim().toLowerCase())
   ), [customers, customerSearch]);
@@ -210,6 +223,73 @@ export default function Settlements() {
     } finally {
       setBusy(false);
     }
+  }
+
+  function startEditExchange(activity) {
+    const outgoing = activity.outgoingItems?.[0];
+    const incoming = activity.incomingItems?.[0];
+    setEditingActivity(activity);
+    setEditOutProductId(String(outgoing?.productId || ''));
+    setEditOutQty(String(outgoing?.qty || 1));
+    setEditInProductId(String(incoming?.productId || ''));
+    setEditInQty(String(incoming?.qty || 1));
+    setEditCustomer(activity.customer_name || '');
+  }
+
+  async function saveExchangeEdit() {
+    if (savingEdit || !editingActivity) return;
+    if (!editExchangeOut || !editExchangeIn || editExchangeOut.id === editExchangeIn.id ||
+      editExchangeOutCount <= 0 || editExchangeInCount <= 0 ||
+      !Number.isSafeInteger(editExchangeOutCount) || !Number.isSafeInteger(editExchangeInCount)) {
+      Alert.alert('Invalid exchange', 'Choose two different products and enter positive whole-number quantities.');
+      return;
+    }
+    Keyboard.dismiss();
+    setSavingEdit(true);
+    try {
+      await updateStockExchange(editingActivity.id || String(editingActivity._id), {
+        outgoingProductId: editOutProductId,
+        outgoingQty: editExchangeOutCount,
+        incomingProductId: editInProductId,
+        incomingQty: editExchangeInCount,
+        customerName: editCustomer,
+      });
+      setEditingActivity(null);
+      await reload();
+      Alert.alert('Exchange updated', 'The exchange details and stock have been updated.');
+    } catch (error) {
+      Alert.alert('Cannot update exchange', error.message || String(error));
+    } finally {
+      setSavingEdit(false);
+    }
+  }
+
+  function confirmDeleteExchange(activity) {
+    if (deletingActivityId) return;
+    Alert.alert(
+      'Delete exchange?',
+      'This exchange will be removed and its stock changes reversed. Deletion may be blocked if the returned stock has since been used.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete exchange',
+          style: 'destructive',
+          onPress: async () => {
+            const activityId = activity.id || String(activity._id);
+            setDeletingActivityId(activityId);
+            try {
+              await deleteStockExchange(activityId);
+              await reload();
+              Alert.alert('Exchange deleted', 'The exchange was removed and stock was adjusted.');
+            } catch (error) {
+              Alert.alert('Cannot delete exchange', error.message || String(error));
+            } finally {
+              setDeletingActivityId('');
+            }
+          },
+        },
+      ],
+    );
   }
 
   if (loading && !data) return <ScreenShimmer variant="detail" />;
@@ -416,7 +496,84 @@ export default function Settlements() {
             />
           </>
         )}
+
+        <Section number="4" title="Transaction history" hint="All debt settlements and exchanges, newest first.">
+          {(data?.activities || []).length === 0 ? (
+            <Empty icon="receipt-outline" title="No transactions yet" hint="Recorded settlements and exchanges will appear here." />
+          ) : (
+            <View style={styles.activityList}>
+              {(data?.activities || []).map((activity, index, list) => {
+                const isExchange = activity.type === 'stock_exchange';
+                const outgoing = activity.outgoingItems?.[0];
+                const incoming = activity.incomingItems?.[0];
+                const details = isExchange
+                  ? `Gave ${outgoing?.qty || 0} ${outgoing?.product_name || 'product'} · received ${incoming?.qty || 0} ${incoming?.product_name || 'product'}`
+                  : [
+                    activity.cashAmount > 0 ? `${fcfa(activity.cashAmount)} cash` : null,
+                    activity.goodsValue > 0 ? `${fcfa(activity.goodsValue)} goods` : null,
+                  ].filter(Boolean).join(' + ');
+                const activityId = activity.id || String(activity._id);
+                return (
+                  <View key={activityId} style={[styles.activityItem, index < list.length - 1 && styles.activityItemBorder]}>
+                    <View style={styles.activityHeading}>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.activityTitle}>{isExchange ? 'Drink exchange' : 'Debt settlement'}{activity.customer_name ? ` · ${activity.customer_name}` : ''}</Text>
+                        <Text style={styles.activityMeta}>{fmtDateTime(activity.created_at)}</Text>
+                        <Text style={styles.activityDetails}>{details || 'Settlement recorded'}</Text>
+                      </View>
+                      <Text style={styles.activityAmount}>
+                        {isExchange ? 'Exchange' : fcfa(activity.amountApplied || activity.cashAmount || 0)}
+                      </Text>
+                    </View>
+                    {isExchange ? (
+                      <View style={styles.activityActions}>
+                        <Btn small variant="soft" icon="pencil" title="Edit" onPress={() => startEditExchange(activity)} />
+                        <Btn
+                          small
+                          variant="dangerSoft"
+                          icon="trash"
+                          title={deletingActivityId === activityId ? 'Deleting…' : 'Delete'}
+                          onPress={() => confirmDeleteExchange(activity)}
+                          disabled={Boolean(deletingActivityId)}
+                        />
+                      </View>
+                    ) : null}
+                  </View>
+                );
+              })}
+            </View>
+          )}
+        </Section>
       </View>
+
+      <KeyboardSheet visible={Boolean(editingActivity)} title="Edit exchange" onClose={() => setEditingActivity(null)} tall>
+        <Field label="Customer name (optional)" value={editCustomer} onChangeText={setEditCustomer} placeholder="Name for the exchange record" />
+        <ProductPicker title="Drink given to customer" products={products} selected={editOutProductId} onSelect={setEditOutProductId} excludeId={editInProductId} />
+        {editExchangeOut ? (
+          <QtyStepper
+            label={`Quantity given · ${editExchangeOut.name}`}
+            sub={`${editExchangeOut.stock + (editingActivity?.outgoingItems?.[0]?.productId === editExchangeOut.id ? editingActivity.outgoingItems[0].qty : 0)} available after reversing this exchange`}
+            value={editOutQty}
+            onChange={setEditOutQty}
+            max={editExchangeOut.stock + (editingActivity?.outgoingItems?.[0]?.productId === editExchangeOut.id ? editingActivity.outgoingItems[0].qty : 0)}
+          />
+        ) : null}
+        <View style={styles.editDivider} />
+        <ProductPicker title="Drink received back into stock" products={products} selected={editInProductId} onSelect={setEditInProductId} excludeId={editOutProductId} />
+        {editExchangeIn ? (
+          <QtyStepper label={`Quantity received · ${editExchangeIn.name}`} value={editInQty} onChange={setEditInQty} />
+        ) : null}
+        <Btn
+          variant="gold"
+          icon="checkmark-circle"
+          title={savingEdit ? 'Saving…' : 'Save exchange'}
+          onPress={saveExchangeEdit}
+          disabled={savingEdit || !editExchangeOut || !editExchangeIn || editExchangeOut.id === editExchangeIn.id ||
+            editExchangeOutCount <= 0 || editExchangeInCount <= 0 || editExchangeOutCount > (editExchangeOut?.stock || 0) +
+              (editingActivity?.outgoingItems?.[0]?.productId === editExchangeOut?.id ? editingActivity.outgoingItems[0].qty : 0)}
+          style={{ marginTop: 18 }}
+        />
+      </KeyboardSheet>
     </ScrollView>
   );
 }
@@ -446,6 +603,16 @@ const styles = StyleSheet.create({
   stepNumberText: { color: '#fff', fontSize: 13, fontWeight: '900' },
   stepTitle: { color: colors.ink, fontSize: 15, fontWeight: '800' },
   stepHint: { color: colors.muted, fontSize: 11, lineHeight: 15, marginTop: 2 },
+  activityList: { borderWidth: 1, borderColor: colors.line, borderRadius: 14, paddingHorizontal: 12, backgroundColor: '#fff' },
+  activityItem: { paddingVertical: 12 },
+  activityItemBorder: { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.line },
+  activityHeading: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
+  activityTitle: { color: colors.ink, fontSize: 13, fontWeight: '800' },
+  activityMeta: { color: colors.faint, fontSize: 11, marginTop: 3 },
+  activityDetails: { color: colors.muted, fontSize: 12, lineHeight: 17, marginTop: 5 },
+  activityAmount: { color: colors.forest, fontSize: 12, fontWeight: '800' },
+  activityActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: 8, marginTop: 10 },
+  editDivider: { height: 1, backgroundColor: colors.line, marginTop: 16 },
 
   fieldHeading: { color: colors.ink, fontSize: 12, fontWeight: '800', marginBottom: 8 },
   divider: { height: 1, backgroundColor: colors.line, marginVertical: 14 },

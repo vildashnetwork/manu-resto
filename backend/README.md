@@ -44,7 +44,8 @@ The uploader uses `API_BASE_URL` or defaults to `https://manu-ltx7.onrender.com/
 - `GET /api/health`
 - `GET|POST /api/products`, `PUT /api/products/:id` (including optional `barcode`)
 - `POST /api/stock/movements`
-- `GET /api/stock/movements`, `POST /api/stock/exchanges`
+- `GET /api/stock/movements`, `GET /api/settlements/activities`
+- `POST /api/stock/exchanges`, `PUT|DELETE /api/stock/exchanges/:id`
 - `GET|POST /api/customers`, `GET /api/customers/:id`, `GET /api/customers/:id/statement`, `GET /api/customers/:id/transactions/:entryId`
 - `POST /api/payments/repayments`
 - `POST /api/payments/goods-settlements`

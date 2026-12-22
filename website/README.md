@@ -10,7 +10,7 @@ npm install
 npm run dev
 ```
 
-Set `VITE_API_URL` to override the API base URL. Defaults to `https://manu-ltx7.onrender.com/api`. The API must allow browser CORS from the website origin.
+Set `VITE_API_URL` to override the API base URL. Defaults to `https://manuapi.vildashnetwork.com/api`. The API must allow browser CORS from the website origin.
 
 ## Demo password
 

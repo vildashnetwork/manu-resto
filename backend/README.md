@@ -13,13 +13,13 @@ Express and MongoDB backend for the Expo frontend in `../frontend`.
 7. Start the server with `npm run dev` (or `npm start`).
 8. Check `http://localhost:3000/api/health`.
 
-The frontend currently uses `https://manu-ltx7.onrender.com/api`. For local development set `EXPO_PUBLIC_API_URL=http://localhost:3000/api` in the frontend environment.
+The frontend currently uses `https://manuapi.vildashnetwork.com/api`. For local development set `EXPO_PUBLIC_API_URL=http://localhost:3000/api` in the frontend environment.
 
 ## Seed mock drinks
 
 `data/mock-drinks.json` is an example catalog with drink images, sample FCFA retail prices, and 12 opening units per product. The names and images are based on public beverage catalogs where available; prices are mock values, not verified current shop prices. “Planet Energy Drink” is a mock catalog entry and should be replaced if it does not match the actual product you sell.
 
-The seed script targets `https://manu-ltx7.onrender.com/api` by default. Review the list and preview its actions first:
+The seed script targets `https://manuapi.vildashnetwork.com/api` by default. Review the list and preview its actions first:
 
 ```bash
 npm run seed:drinks -- --dry-run
@@ -37,7 +37,7 @@ npm run seed:meals -- --dry-run
 npm run seed:meals -- --yes
 ```
 
-The uploader uses `API_BASE_URL` or defaults to `https://manu-ltx7.onrender.com/api`, skips exact product-name matches, and sends products to `POST /products`.
+The uploader uses `API_BASE_URL` or defaults to `https://manuapi.vildashnetwork.com/api`, skips exact product-name matches, and sends products to `POST /products`.
 
 ## Endpoints
 

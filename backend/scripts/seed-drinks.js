@@ -2,7 +2,7 @@ import 'dotenv/config';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
-const apiBase = (process.env.API_BASE_URL || 'https://manu-ltx7.onrender.com/api').replace(/\/+$/, '');
+const apiBase = (process.env.API_BASE_URL || 'https://manuapi.vildashnetwork.com/api').replace(/\/+$/, '');
 const dryRun = process.argv.includes('--dry-run');
 const confirmed = process.argv.includes('--yes');
 const seedPath = new URL('../data/mock-drinks.json', import.meta.url);

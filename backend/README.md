@@ -8,7 +8,7 @@ Express and MongoDB backend for the Expo frontend in `../frontend`.
 2. Keep the existing `backend/.env` and set `MONGOURI` to the MongoDB connection string.
 3. Set `CORS_ORIGIN` to the frontend origin(s), comma-separated. Expo development commonly uses `http://localhost:8081`.
 4. Set `BREVO_API_KEY` to a Brevo API key and `BREVO_SENDER_EMAIL` to a sender verified in Brevo.
-5. To enable ManuAI providers, configure any provider keys you use: `OPENROUTER_API_KEY`, `DEPLOY_API_KEY`, `GOOGLE_AI_API_KEY`, and/or `AIMLAPI_API_KEY`. Optional model overrides are `OPENROUTER_MODEL`, `DEPLOY_MODEL`, `GOOGLE_AI_MODEL`, and `AIMLAPI_MODEL`. Only configured providers are enabled in the chat selector. Keep all provider keys in backend environment variables; never put them in the frontend or commit them.
+5. To enable ManuAI providers, configure any provider keys you use: `OPENROUTER_API_KEY`, `DEPLOY_API_KEY`, `GOOGLE_AI_API_KEY`, `AIMLAPI_API_KEY`, and/or `GROQ_API_KEY`. Optional model overrides are `OPENROUTER_MODEL`, `DEPLOY_MODEL`, `GOOGLE_AI_MODEL`, `AIMLAPI_MODEL`, and `GROQ_MODEL` (defaults to `openai/gpt-oss-120b`). Only configured providers are enabled in the chat selector. Keep all provider keys in backend environment variables; never put them in the frontend or commit them.
 6. Set `NOTIFICATION_TIME_ZONE` to an IANA time zone (default `Africa/Douala`).
 7. Start the server with `npm run dev` (or `npm start`).
 8. Check `http://localhost:3000/api/health`.

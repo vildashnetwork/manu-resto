@@ -292,7 +292,6 @@ router.get('/ai/threads', asyncRoute(async (req, res) => {
   res.json({
     threads: threads.map((thread) => ({
       ...thread,
-      provider: thread.provider === 'groq' ? 'deploy' : thread.provider,
       id: String(thread._id),
     })),
   });
@@ -301,7 +300,7 @@ router.get('/ai/threads', asyncRoute(async (req, res) => {
 router.post('/ai/threads', asyncRoute(async (req, res) => {
   const providerId = typeof req.body.provider === 'string' ? req.body.provider : 'openrouter';
   const provider = getAIProviders().find((item) => item.id === providerId);
-  if (!provider) throw httpError(400, 'Choose OpenRouter, Deploy, Google AI, or AI/ML API.');
+  if (!provider) throw httpError(400, 'Choose OpenRouter, Deploy, Google AI, AI/ML API, or Groq.');
   if (!provider.configured) {
     const keyName = provider.id === 'google' ? 'GOOGLE_AI_API_KEY'
       : provider.id === 'aimlapi' ? 'AIMLAPI_API_KEY'
@@ -318,7 +317,7 @@ router.get('/ai/threads/:id', asyncRoute(async (req, res) => {
   if (!thread) throw httpError(404, 'Chat not found.');
   const messages = await AIMessage.find({ threadId: thread._id }).sort({ created_at: 1, _id: 1 }).limit(200).lean();
   res.json({
-    thread: { ...thread, provider: thread.provider === 'groq' ? 'deploy' : thread.provider, id: String(thread._id) },
+    thread: { ...thread, id: String(thread._id) },
     messages: messages.map((message) => ({ ...message, id: String(message._id), threadId: String(message.threadId) })),
   });
 }));
@@ -340,9 +339,9 @@ router.post('/ai/threads/:id/messages', asyncRoute(async (req, res) => {
   if (!thread) throw httpError(404, 'Chat not found.');
   const providerId = typeof req.body.provider === 'string'
     ? req.body.provider
-    : (thread.provider === 'groq' ? 'deploy' : (thread.provider || 'openrouter'));
+    : (thread.provider || 'openrouter');
   if (!getAIProviders().some((provider) => provider.id === providerId)) {
-    throw httpError(400, 'Choose OpenRouter, Deploy, Google AI, or AI/ML API.');
+    throw httpError(400, 'Choose OpenRouter, Deploy, Google AI, AI/ML API, or Groq.');
   }
 
   let replyTo = null;

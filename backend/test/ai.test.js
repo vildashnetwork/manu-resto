@@ -83,6 +83,7 @@ test('ManuAI lists only provider configuration status and routes calls to each c
       'DEPLOY_API_KEY', 'DEPLOY_MODEL',
       'GOOGLE_AI_API_KEY', 'GOOGLE_AI_MODEL',
       'AIMLAPI_API_KEY', 'AIMLAPI_MODEL',
+      'GROQ_API_KEY', 'GROQ_MODEL',
     ].map((key) => [key, process.env[key]])),
   };
   const expected = [
@@ -90,11 +91,13 @@ test('ManuAI lists only provider configuration status and routes calls to each c
     { id: 'deploy', key: 'DEPLOY_API_KEY', modelKey: 'DEPLOY_MODEL', model: 'test/deploy-model', url: 'https://api.deploy.com/api/v1/chat/completions' },
     { id: 'google', key: 'GOOGLE_AI_API_KEY', modelKey: 'GOOGLE_AI_MODEL', model: 'test/google-model', url: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions' },
     { id: 'aimlapi', key: 'AIMLAPI_API_KEY', modelKey: 'AIMLAPI_MODEL', model: 'test/aimlapi-model', url: 'https://api.aimlapi.com/v1/chat/completions' },
+    { id: 'groq', key: 'GROQ_API_KEY', modelKey: 'GROQ_MODEL', model: 'openai/gpt-oss-120b', url: 'https://api.groq.com/openai/v1/chat/completions' },
   ];
   const calls = [];
   for (const [index, provider] of expected.entries()) {
     process.env[provider.key] = `private-test-key-${index}`;
-    process.env[provider.modelKey] = provider.model;
+    if (provider.id === 'groq') delete process.env[provider.modelKey];
+    else process.env[provider.modelKey] = provider.model;
   }
   globalThis.fetch = async (url, options) => {
     calls.push({ url, options: JSON.parse(options.body), authorization: options.headers.Authorization });
@@ -111,6 +114,7 @@ test('ManuAI lists only provider configuration status and routes calls to each c
       ['deploy', true, expected[1].model],
       ['google', true, expected[2].model],
       ['aimlapi', true, expected[3].model],
+      ['groq', true, expected[4].model],
     ]);
     assert.ok(!JSON.stringify(listed).includes('private-test-key'));
     for (const provider of expected) {
@@ -149,7 +153,7 @@ test('ManuAI quota errors are hidden when all configured providers are exhausted
 });
 
 test('ManuAI falls through exhausted providers and answers with configured Deploy', async () => {
-  const keys = ['GOOGLE_AI_API_KEY', 'OPENROUTER_API_KEY', 'DEPLOY_API_KEY', 'AIMLAPI_API_KEY'];
+  const keys = ['GOOGLE_AI_API_KEY', 'OPENROUTER_API_KEY', 'DEPLOY_API_KEY', 'AIMLAPI_API_KEY', 'GROQ_API_KEY'];
   const previous = {
     fetch: globalThis.fetch,
     env: Object.fromEntries(keys.map((key) => [key, process.env[key]])),
@@ -157,6 +161,8 @@ test('ManuAI falls through exhausted providers and answers with configured Deplo
   process.env.GOOGLE_AI_API_KEY = 'test-google-key';
   process.env.OPENROUTER_API_KEY = 'test-openrouter-key';
   process.env.DEPLOY_API_KEY = 'test-deploy-key';
+  delete process.env.AIMLAPI_API_KEY;
+  delete process.env.GROQ_API_KEY;
   const calls = [];
   globalThis.fetch = async (url) => {
     calls.push(url);
@@ -187,7 +193,7 @@ test('ManuAI falls through exhausted providers and answers with configured Deplo
 });
 
 test('ManuAI uses a friendly fallback notice only after every configured provider fails', async () => {
-  const keys = ['GOOGLE_AI_API_KEY', 'OPENROUTER_API_KEY', 'DEPLOY_API_KEY', 'AIMLAPI_API_KEY'];
+  const keys = ['GOOGLE_AI_API_KEY', 'OPENROUTER_API_KEY', 'DEPLOY_API_KEY', 'AIMLAPI_API_KEY', 'GROQ_API_KEY'];
   const previous = {
     fetch: globalThis.fetch,
     env: Object.fromEntries(keys.map((key) => [key, process.env[key]])),
@@ -195,6 +201,8 @@ test('ManuAI uses a friendly fallback notice only after every configured provide
   process.env.GOOGLE_AI_API_KEY = 'test-google-key';
   process.env.OPENROUTER_API_KEY = 'test-openrouter-key';
   process.env.DEPLOY_API_KEY = 'test-deploy-key';
+  delete process.env.AIMLAPI_API_KEY;
+  delete process.env.GROQ_API_KEY;
   globalThis.fetch = async () => new Response('', { status: 503 });
 
   try {
@@ -237,7 +245,7 @@ test('ManuAI renders text content blocks returned by compatible providers', asyn
 });
 
 test('ManuAI retries an empty provider response and reports a useful error if it stays empty', async () => {
-  const keys = ['GOOGLE_AI_API_KEY', 'OPENROUTER_API_KEY', 'DEPLOY_API_KEY', 'AIMLAPI_API_KEY'];
+  const keys = ['GOOGLE_AI_API_KEY', 'OPENROUTER_API_KEY', 'DEPLOY_API_KEY', 'AIMLAPI_API_KEY', 'GROQ_API_KEY'];
   const previous = {
     fetch: globalThis.fetch,
     env: Object.fromEntries(keys.map((key) => [key, process.env[key]])),
@@ -246,6 +254,7 @@ test('ManuAI retries an empty provider response and reports a useful error if it
   delete process.env.OPENROUTER_API_KEY;
   delete process.env.DEPLOY_API_KEY;
   delete process.env.AIMLAPI_API_KEY;
+  delete process.env.GROQ_API_KEY;
   let callCount = 0;
   globalThis.fetch = async (_url, options) => {
     callCount += 1;

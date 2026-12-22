@@ -55,7 +55,7 @@ const PROVIDER_NAMES = {
   openrouter: 'OpenRouter',
   deploy: 'Deploy',
   aimlapi: 'AI/ML API',
-  groq: 'Previous provider',
+  groq: 'Groq',
   google: 'Google AI',
 };
 

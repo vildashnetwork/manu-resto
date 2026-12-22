@@ -47,6 +47,14 @@ const PROVIDERS = {
     defaultModel: 'alibaba/qwen3.7-max',
     endpoint: 'https://api.aimlapi.com/v1/chat/completions',
   },
+  groq: {
+    id: 'groq',
+    name: 'Groq',
+    apiKeyEnv: 'GROQ_API_KEY',
+    modelEnv: 'GROQ_MODEL',
+    defaultModel: 'openai/gpt-oss-120b',
+    endpoint: 'https://api.groq.com/openai/v1/chat/completions',
+  },
 };
 
 export function getAIProviders() {
@@ -61,7 +69,7 @@ export function getAIProviders() {
 function providerConfig(providerId) {
   const provider = PROVIDERS[providerId];
   if (!provider) {
-    const error = new Error('Choose OpenRouter, Deploy, Google AI, or AI/ML API.');
+    const error = new Error('Choose OpenRouter, Deploy, Google AI, AI/ML API, or Groq.');
     error.status = 400;
     error.expose = true;
     throw error;

@@ -114,7 +114,7 @@ export default function ManuAI() {
   const [providers, setProviders] = useState([]);
   const [providersLoading, setProvidersLoading] = useState(true);
   const [providersError, setProvidersError] = useState('');
-  const [selectedProvider, setSelectedProvider] = useState('openrouter');
+  const [selectedProvider, setSelectedProvider] = useState('groq');
   const [threadId, setThreadId] = useState('');
   const [messages, setMessages] = useState([]);
   const [draft, setDraft] = useState('');
@@ -143,7 +143,10 @@ export default function ManuAI() {
         setProvidersError('');
         setSelectedProvider((current) => availableProviders.some((provider) => provider.id === current && provider.configured)
           ? current
-          : (availableProviders.find((provider) => provider.configured)?.id || availableProviders[0]?.id || 'openrouter'));
+          : (availableProviders.find((provider) => provider.id === 'groq' && provider.configured)?.id
+            || availableProviders.find((provider) => provider.configured)?.id
+            || availableProviders[0]?.id
+            || 'groq'));
       })
       .catch((error) => {
         if (active) setProvidersError(error.message || String(error));

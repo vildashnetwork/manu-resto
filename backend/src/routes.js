@@ -298,7 +298,7 @@ router.get('/ai/threads', asyncRoute(async (req, res) => {
 }));
 
 router.post('/ai/threads', asyncRoute(async (req, res) => {
-  const providerId = typeof req.body.provider === 'string' ? req.body.provider : 'openrouter';
+  const providerId = typeof req.body.provider === 'string' ? req.body.provider : 'groq';
   const provider = getAIProviders().find((item) => item.id === providerId);
   if (!provider) throw httpError(400, 'Choose OpenRouter, Deploy, Google AI, AI/ML API, or Groq.');
   if (!provider.configured) {

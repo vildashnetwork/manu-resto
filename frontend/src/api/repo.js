@@ -398,7 +398,7 @@ export async function getAIProviders() {
   return collection(await get('/ai/providers'), 'providers');
 }
 
-export async function createAIThread(provider = 'openrouter') {
+export async function createAIThread(provider = 'groq') {
   return entity(await post('/ai/threads', { provider }), 'thread');
 }
 

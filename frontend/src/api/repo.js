@@ -1,4 +1,5 @@
 import { Platform } from 'react-native';
+import * as FileSystem from 'expo-file-system/legacy';
 import { BACKEND_URL } from '../config/backend';
 import { METHODS } from '../theme';
 
@@ -425,8 +426,8 @@ export async function sendAIMessage(threadId, { content, replyTo, provider }) {
 
 export async function transcribeAudio(uri) {
   if (!uri) throw new Error('Record a voice question before transcribing it.');
-  const form = new FormData();
   if (Platform.OS === 'web') {
+    const form = new FormData();
     const response = await fetch(uri);
     if (!response.ok) throw new Error('The voice recording could not be read.');
     const audio = await response.blob();
@@ -437,14 +438,42 @@ export async function transcribeAudio(uri) {
         : mimeType.includes('ogg') ? 'ogg'
           : mimeType.includes('mpeg') ? 'mp3' : 'webm';
     form.append('audio', audio, `voice-question.${extension}`);
-  } else {
-    form.append('audio', {
-      uri,
-      name: 'voice-question.m4a',
-      type: 'audio/mp4',
-    });
+    return entity(await request('/ai/transcriptions', { method: 'POST', body: form }), 'transcription');
   }
-  return entity(await request('/ai/transcriptions', { method: 'POST', body: form }), 'transcription');
+
+  const extension = uri.split(/[?#]/, 1)[0].split('.').pop().toLowerCase();
+  const mimeTypes = {
+    m4a: 'audio/mp4',
+    mp4: 'audio/mp4',
+    mp3: 'audio/mpeg',
+    ogg: 'audio/ogg',
+    wav: 'audio/wav',
+    webm: 'audio/webm',
+  };
+  const upload = await FileSystem.uploadAsync(`${BACKEND_URL}/ai/transcriptions`, uri, {
+    httpMethod: 'POST',
+    uploadType: FileSystem.FileSystemUploadType.MULTIPART,
+    fieldName: 'audio',
+    mimeType: mimeTypes[extension] || 'audio/mp4',
+  });
+  let payload = null;
+  if (upload.body) {
+    try {
+      payload = JSON.parse(upload.body);
+    } catch {
+      if (upload.status >= 502 && upload.status <= 504) {
+        throw new Error(`The backend service is unavailable (HTTP ${upload.status}). Please try again after the API has been redeployed.`);
+      }
+      throw new Error(`The API returned an invalid response (${upload.status}).`);
+    }
+  }
+  if (upload.status < 200 || upload.status >= 300) {
+    const fallback = upload.status >= 502 && upload.status <= 504
+      ? `The backend service is unavailable (HTTP ${upload.status}). Please try again after the API has been redeployed.`
+      : `Request failed (${upload.status}).`;
+    throw new Error(payload?.message || payload?.error || fallback);
+  }
+  return entity(payload, 'transcription');
 }
 
 export async function deleteAIThread(threadId) {
